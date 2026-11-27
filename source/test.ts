@@ -107,6 +107,16 @@ async function createSourceEditor(a: TestApi, value: string) {
 	};
 }
 
+async function scrollMeasuredSource(a: TestApi, source: Source) {
+	source.style.font = '16px/20px monospace';
+	await a.sleep(75);
+	// Visit the rows above the viewport so their measured heights differ from the estimates.
+	for (let top = 120; top <= 720; top += 120) {
+		source.scrollTop = top;
+		await a.sleep(50);
+	}
+}
+
 async function createCode(a: TestApi, value: string) {
 	const code = a.element(Code);
 	code.style.cssText =
@@ -1371,6 +1381,78 @@ export default spec('@cxl/ui.source', a => {
 				await a.sleep(75);
 				a.equal(source.scrollTop, scroll, 'visible cursors do not scroll');
 			}
+		});
+
+		for (const atEdge of [false, true]) {
+			it.testElement(`reveals after an indented newline ${atEdge ? 'just below the viewport' : 'inside the viewport'}`, async (a: TestApi) => {
+				const value = '    value\n'.repeat(1000);
+				const { source } = await createSourceEditor(a, value);
+				await scrollMeasuredSource(a, source);
+
+				let line = atEdge ? source.cursorY.getVisibleLast() : source.cursorY.getVisibleMiddle();
+				a.assert(line !== undefined);
+				if (atEdge && source.geometry.caret(source.cursorY.range(line + 1).start).status === 'visible') line++;
+				source.cursorY.go(line);
+				source.cursorX.goEnd();
+				const end = source.cursor.index;
+				const before = source.geometry.caret(end);
+				a.assert(before.status === 'visible');
+				const scroll = source.scrollTop;
+				const viewportBottom = source.getBoundingClientRect().top + source.clientHeight;
+				const newTop = before.bounds.y + 20;
+				const missing = Math.max(0, newTop + 20 - viewportBottom);
+				a.ok(atEdge ? newTop >= viewportBottom : missing === 0, 'the fixture places the new caret at the requested edge');
+
+				source.input.enter();
+				source.cursor.reveal();
+				a.equal(source.scrollTop, scroll, 'reveal waits for the edited line to be measured');
+				await a.sleep(100);
+
+				a.equal(source.getText(), value.slice(0, end) + '\n    ' + value.slice(end));
+				a.equalValues(cursorCoordinates(source), { line: line + 1, ch: 4 });
+				a.equal(source.cursor.index, end + 5);
+				a.equal(source.scrollTop, scroll + missing, 'moves only by the missing amount');
+				const after = source.geometry.caret(source.cursor.index);
+				a.assert(after.status === 'visible');
+				a.equal(after.bounds.height, 20, 'the entire caret is visible');
+				a.equal(after.bounds.y, newTop - missing, 'the new caret is aligned to the measured row');
+			});
+		}
+
+		it.testElement('keeps the viewport inside a wrapped row when opening a fitting newline', async (a: TestApi) => {
+			const value = 'line\n'.repeat(40) + '    ' + 'x'.repeat(92) + '\n' + 'tail\n'.repeat(960);
+			const { source } = await createSourceEditor(a, value);
+			source.style.width = '160px';
+			source.style.height = '240px';
+			await scrollMeasuredSource(a, source);
+
+			source.cursorY.go(40);
+			const start = source.cursor.index;
+			source.cursor.reveal('start');
+			await a.sleep(100);
+			source.scrollTop += 60;
+			await a.sleep(100);
+			a.equal(source.geometry.caret(start).status, 'offscreen', 'the viewport starts inside the wrapped row');
+
+			source.cursorX.goEnd();
+			const end = source.cursor.index;
+			const before = source.geometry.caret(end);
+			a.assert(before.status === 'visible');
+			const scroll = source.scrollTop;
+			const viewportBottom = source.getBoundingClientRect().top + source.clientHeight;
+			a.ok(before.bounds.y + 40 < viewportBottom, 'the new caret fits below the wrapped row');
+
+			source.input.enter();
+			source.cursor.reveal();
+			await a.sleep(100);
+
+			a.equal(source.scrollTop, scroll, 'retains the offset inside the wrapped row');
+			a.equal(source.getText(), value.slice(0, end) + '\n    ' + value.slice(end));
+			a.equalValues(cursorCoordinates(source), { line: 41, ch: 4 });
+			const after = source.geometry.caret(source.cursor.index);
+			a.assert(after.status === 'visible');
+			a.equal(after.bounds.y, before.bounds.y + 20);
+			a.equal(after.bounds.height, 20);
 		});
 
 		it.testElement('supports explicit reveal alignment and suppresses automatic revealing', async (a: TestApi) => {
@@ -5339,6 +5421,44 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			a.ok(source.getText().includes('changed'));
 			source.setText('plain');
 			a.equal(source.fold.ranges.length, 0);
+		});
+
+		it.testElement('retains measured rows above a newline and a changed fold projection', async (a: TestApi) => {
+			const prefix = '{\nhidden above\n}\n' + '    value\n'.repeat(48);
+			const source = await createFoldEditor(a, prefix + '{\nhidden below\n}\n' + 'tail\n'.repeat(900));
+			source.fold.closeAll();
+			await scrollMeasuredSource(a, source);
+
+			const scroll = source.scrollTop;
+			const first = source.cursorY.getVisibleFirst();
+			const line = source.cursorY.getVisibleMiddle();
+			a.assert(line !== undefined);
+			source.cursorY.go(line);
+			source.cursorX.goEnd();
+			source.input.enter();
+			await a.sleep(100);
+			a.equal(source.scrollTop, scroll);
+			a.equal(source.cursorY.getVisibleFirst(), first);
+			a.equalValues(source.fold.ranges.map(range => [range.line, range.closed]), [[0, true], [52, true]]);
+
+			source.cursorY.go(52);
+			source.cursor.reveal('middle');
+			await a.sleep(100);
+			const folded = source.fold.range(52);
+			a.assert(folded?.closed);
+			const beforeOpen = source.scrollTop;
+			const firstBeforeOpen = source.cursorY.getVisibleFirst();
+			const edit = source.cursorY.range(53).start;
+			a.equal(source.geometry.caret(edit).status, 'folded');
+			source.edit.replace('visible ', { start: edit, end: edit });
+			await a.sleep(100);
+
+			a.equal(source.scrollTop, beforeOpen);
+			a.equal(source.cursorY.getVisibleFirst(), firstBeforeOpen);
+			a.equal(source.fold.range(0)?.closed, true);
+			a.equal(source.fold.range(52)?.closed, false);
+			a.equal(source.geometry.caret(edit).status, 'visible');
+			a.ok(visibleLineNumbers(source).includes(53), 'the formerly hidden row is rendered');
 		});
 
 		it.testElement('resets a collapsed document before projecting shorter replacement text', async (a: TestApi) => {

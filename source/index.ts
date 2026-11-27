@@ -550,9 +550,9 @@ export class Source extends Code {
 	protected readonly folding = new SourceFolding(
 		this.buffer,
 		() => this.cursorY.index,
-		() => {
+		resetFrom => {
 			this.text.invalidateGeometry();
-			this.refresh.next({ dataLength: this.folding.visibleCount, resetFrom: 0 });
+			this.refresh.next({ dataLength: this.folding.visibleCount, resetFrom });
 			const selections = this.selectionSnapshot().map(({ anchor, head }) => ({
 				anchor: this.foldBoundary(anchor),
 				head: this.foldBoundary(head),
@@ -1022,7 +1022,12 @@ canvas {
 
 					$.revealSelection = alignment => {
 						revealAlignment = alignment;
-						$.revealPending = scrollToHead();
+						if (text.measured) $.revealPending = scrollToHead();
+						else {
+							// An edit can leave the old projection in the canvas until the next render.
+							$.revealPending = true;
+							$.refresh.next({ dataLength: $.folding.visibleCount });
+						}
 					};
 					$.selectionSync = scroll => {
 						$.revealPending = false;
@@ -2138,6 +2143,7 @@ canvas {
 	}
 
 	protected override replaced(change: BufferChange) {
+		const resetFrom = change.lineDelta ? this.folding.rowAt(change.lineStart) : undefined;
 		this.folding.replaced(change);
 		for (const gutter of this.gutters) gutter.replaced?.(change);
 		this.text.invalidate(
@@ -2147,7 +2153,7 @@ canvas {
 		);
 		this.decorationRenderer.replaced(change);
 		this.updateSearchHighlights(change);
-		this.refresh.next({ dataLength: this.folding.visibleCount });
+		this.refresh.next({ dataLength: this.folding.visibleCount, resetFrom });
 	}
 
 	protected override highlighted(done: boolean, tokens: readonly SourceToken[], failed = false) {

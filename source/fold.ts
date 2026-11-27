@@ -48,7 +48,7 @@ export class SourceFolding implements SourceFoldFeature {
 	constructor(
 		private readonly buffer: Buffer,
 		private readonly cursorLine: () => number,
-		private readonly changed: () => void,
+		private readonly changed: (resetFrom: number) => void,
 	) {}
 
 	get ranges(): readonly SourceFoldRange[] {
@@ -223,7 +223,7 @@ export class SourceFolding implements SourceFoldFeature {
 			}];
 			return [range];
 		});
-		this.#refresh(change.lineDelta !== 0);
+		this.#refresh();
 	}
 
 	reset() {
@@ -287,11 +287,14 @@ export class SourceFolding implements SourceFoldFeature {
 			removed += endLine - range.line;
 			this.#hidden.push({ start: range.line + 1, end: endLine, row, removed, from: range.start, to: range.end });
 		}
-		if (reset || previous.length !== this.#hidden.length || this.#hidden.some((range, index) => {
-			const old = previous[index];
-			return old?.from !== range.from || old.to !== range.to || old.start !== range.start ||
+		const mismatch = previous.findIndex((old, index) => {
+			const range = this.#hidden[index];
+			return range?.from !== old.from || old.to !== range.to || old.start !== range.start ||
 				old.end !== range.end || old.row !== range.row || old.removed !== range.removed;
-		})) this.changed();
+		});
+		const first = mismatch < 0 ? previous.length : mismatch;
+		const row = Math.min(previous[first]?.row ?? Infinity, this.#hidden[first]?.row ?? Infinity);
+		if (reset || row !== Infinity) this.changed(reset ? 0 : row);
 		this.onChange.next();
 	}
 }
