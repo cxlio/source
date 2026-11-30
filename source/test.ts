@@ -1914,6 +1914,7 @@ export default spec('@cxl/ui.source', a => {
 				['xml', '<root attr="hello">text</root>', 'punctuation'],
 				['json', '{"value": 1}', 'punctuation'],
 				['go', 'package main', 'keyword'],
+				['rust', 'fn main() {}', 'keyword'],
 			] as const) {
 				const first = loadSourceHighlighter(mode);
 				const second = loadSourceHighlighter(mode);
@@ -2432,16 +2433,19 @@ export default spec('@cxl/ui.source', a => {
 			}
 		});
 
-		it.testElement('shares modes and theme colors with the canvas editor', async (a: TestApi) => {
-			const { source } = await createSourceEditor(a, 'const');
+		it.testElement('renders Rust with theme colors in the canvas editor', async (a: TestApi) => {
+			const value = 'fn main() { let value = 42; }';
+			const { source } = await createSourceEditor(a, value);
 			source.setAttribute('aria-label', 'Source code');
 			a.equal(source.mode, 'text');
 			a.equal(source.getTokenAt(0), undefined);
 			source.style.setProperty('--cxl-source-keyword', 'rgb(255, 0, 0)');
-			source.mode = 'javascript';
+			source.mode = 'rust';
 			await loadSourceHighlighter(source.mode);
 			await a.sleep(40);
 			a.equal(highlightKind(source.getTokenAt(0)), 'keyword');
+			a.equal(highlightKind(source.getTokenAt(value.indexOf('42'))), 'number');
+			a.equal(source.getText(), value);
 			const canvas = source.shadowRoot?.querySelector<HTMLCanvasElement>('canvas[part="text"]');
 			const context = canvas?.getContext('2d');
 			a.assert(canvas && context);

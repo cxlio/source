@@ -15,6 +15,7 @@ const modules = {
 	shell: () => import('@cxl/gbc.cmd/highlight.js'),
 	python: () => import('@cxl/gbc.python/highlight.js'),
 	go: () => import('@cxl/gbc.go/highlight.js'),
+	rust: () => import('@cxl/gbc.rust/highlight.js'),
 };
 
 const pending = new Map<string, Promise<Highlighter | undefined>>();
