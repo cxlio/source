@@ -40,6 +40,17 @@ export interface SourceGutterMarkers extends SourceGutter {
 	): void;
 }
 
+const builtInGutters = new WeakSet<SourceGutter>();
+
+export function isBuiltInGutter(gutter: SourceGutter) {
+	return builtInGutters.has(gutter);
+}
+
+function builtIn<T extends SourceGutter>(gutter: T): T {
+	builtInGutters.add(gutter);
+	return gutter;
+}
+
 function createPart(name: string, ...children: Node[]) {
 	const element = create('div', undefined, ...children);
 	element.setAttribute('part', name);
@@ -196,17 +207,17 @@ function place(
 }
 
 export function lineNumbers(): SourceGutter {
-	return new LineNumbers();
+	return builtIn(new LineNumbers());
 }
 
 export function gutterMarkers(): SourceGutterMarkers {
-	return new GutterMarkers();
+	return builtIn(new GutterMarkers());
 }
 
 export function foldGutter(fold: SourceFoldFeature): SourceGutter {
 	const element = createPart('gutter fold-gutter');
 	let cells = new Map<number, HTMLElement>();
-	return {
+	return builtIn({
 		element,
 		changes: fold.onChange,
 		render({ lines, offset, viewportHeight }: ViewportGutterContext) {
@@ -241,5 +252,5 @@ export function foldGutter(fold: SourceFoldFeature): SourceGutter {
 			element.replaceChildren();
 			element.style.width = '';
 		},
-	};
+	});
 }

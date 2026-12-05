@@ -5713,24 +5713,37 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 		});
 
 		it.testElement('settles gutter width at the leading edge of a wrapped bottom viewport', async (a: TestApi) => {
-			for (const custom of [false, true]) {
+			class ShadowGutterCell extends HTMLElement {}
+			customElements.define('test-shadow-gutter-cell', ShadowGutterCell);
+			for (const kind of ['marker', 'custom', 'scaled bordered custom', 'shadow custom']) {
+				const custom = kind !== 'marker';
+				const bordered = kind === 'scaled bordered custom';
+				const scale = bordered ? 1.5 : 1;
 				const source = a.element(Source);
 				source.style.cssText = 'display:block;width:43.5ch;height:119px;font:12px/20px monospace';
+				if (bordered) {
+					source.classList.add('bordered-gutter');
+					source.style.transform = `scale(${scale})`;
+					source.style.transformOrigin = 'top left';
+					a.element('style').textContent = '.bordered-gutter::part(gutters) { border-top: 82px solid transparent }';
+				}
 				const markers = gutterMarkers();
 				const column = document.createElement('div');
 				column.setAttribute('part', 'gutter');
-				const cell = document.createElement('div');
-				cell.setAttribute('part', 'gutter-element');
 				const marker = document.createElement('button');
 				marker.textContent = '!';
+				const cell = kind === 'shadow custom' ? new ShadowGutterCell() : marker;
+				if (cell !== marker) cell.attachShadow({ mode: 'closed' }).append(marker);
+				if (custom) cell.style.cssText = 'position:absolute;left:0;width:100%;padding:0';
+				if (bordered) cell.setAttribute('part', 'gutter-element');
+				let showMarker = false;
 				const gutter = { element: column, render({ lines, offset }: SourceGutterRenderContext) {
 					const line = lines.find(({ row }) => row === 40);
-					if (!line || !cell.childElementCount) cell.remove();
+					if (!line || !showMarker) cell.remove();
 					else {
 						cell.style.top = `${line.offsetTop + offset}px`;
 						cell.style.height = `${line.height}px`;
-						cell.inert = line.offsetTop + offset + line.height <= 0;
-						column.append(cell);
+						if (!cell.isConnected) column.append(cell);
 					}
 				} };
 				source.gutters = custom ? [gutter] : [markers];
@@ -5742,7 +5755,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 				const gutters = source.shadowRoot?.querySelector<HTMLElement>('[part="gutters"]');
 				a.assert(gutters);
 				if (custom) {
-					cell.append(marker);
+					showMarker = true;
 					source.gutters = [gutter];
 				} else markers.setGutterMarker(40, 'test-marker', marker);
 				const widths = [];
@@ -5750,11 +5763,25 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 					await new Promise(requestAnimationFrame);
 					widths.push(gutters.offsetWidth);
 				}
-				a.ok(widths.slice(-6).every(width => width === 12), `keeps the ${custom ? 'custom' : 'marker'} column without oscillation`);
+				a.ok(widths.slice(-6).every(width => width === 12), `keeps the ${kind} column without oscillation`);
 				a.ok(marker.isConnected, 'the boundary marker remains rendered');
 				a.equal(source.geometry.caret(value.length).status, 'visible');
-				marker.focus();
-				a.ok(source.shadowRoot?.activeElement !== marker, 'the clipped leading marker cannot receive focus');
+				marker.focus({ preventScroll: true });
+				a.ok(source.shadowRoot?.activeElement !== cell, `the clipped ${kind} cannot receive focus`);
+				if (custom) {
+					const viewport = gutters.getBoundingClientRect();
+					const clipTop = viewport.top + gutters.clientTop * scale;
+					const clipBottom = clipTop + gutters.clientHeight * scale;
+					const clipped = cell.getBoundingClientRect();
+					a.ok(clipped.bottom <= clipTop, 'the leading control is fully clipped');
+					if (bordered) a.ok(clipped.bottom > viewport.top, 'the clipped control ends inside the border');
+					source.scrollTop -= (clipTop - clipped.top + clipped.height / 2) / scale;
+					await a.sleep(75);
+					const visible = cell.getBoundingClientRect();
+					a.ok(visible.bottom > clipTop && visible.top < clipBottom, 'the leading control is now visible');
+					marker.focus({ preventScroll: true });
+					a.equal(source.shadowRoot?.activeElement, cell, `the same ${kind} can receive focus when visible`);
+				}
 				source.remove();
 			}
 		});

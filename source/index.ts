@@ -32,7 +32,7 @@ export type {
 import { type BufferChange, type BufferPosition } from './buffer.js';
 import { createTextInput, type TextInputUpdate } from './input.js';
 import { Code } from './code.js';
-import { type SourceGutter, type ViewportGutterContext } from './gutter.js';
+import { isBuiltInGutter, type SourceGutter, type ViewportGutterContext } from './gutter.js';
 import { SourceFolding, type SourceFoldFeature, type SourceFoldSpan } from './fold.js';
 import { columnWidth } from './column.js';
 import type { SourceToken, SourceTokenSpan } from './highlight.js';
@@ -2037,7 +2037,7 @@ canvas {
 		let nextInset = inset;
 		let scrollTop = this.scrollTop;
 		let gutterRange: { start: number; end: number } | undefined;
-		const clippedColumns = new Set<HTMLElement>();
+		const clippedGutters = new Set<HTMLElement>();
 		const measureLine = (line: number) => {
 			const spans = this.folding.spans(line);
 			return spans ? this.renderFoldedLine(line, spans) : text.renderLine(line, this.buffer.getLine(line), this.highlight.getLine(line));
@@ -2078,10 +2078,14 @@ canvas {
 		};
 		const clearGutterClip = () => {
 			if (gutterHost.style.width) gutterHost.style.width = '';
-			for (const column of clippedColumns) column.inert = false;
-			clippedColumns.clear();
+			for (const element of clippedGutters) element.inert = false;
+			clippedGutters.clear();
 		};
-		const clipGutters = () => {
+		const setGutterInert = (element: HTMLElement) => {
+			element.inert = true;
+			clippedGutters.add(element);
+		};
+		const clipGutterColumns = () => {
 			gutterHost.style.width = `${inset}px`;
 			const bounds = gutterHost.getBoundingClientRect();
 			const columns = gutterHost.querySelectorAll<HTMLElement>(
@@ -2090,11 +2094,37 @@ canvas {
 			for (const column of columns) {
 				if (column.inert) continue;
 				const rect = column.getBoundingClientRect();
-				if (!bounds.width || !rect.width || rect.left >= bounds.right || rect.right <= bounds.left) {
-					column.inert = true;
-					clippedColumns.add(column);
+				if (!bounds.width || !rect.width || rect.left >= bounds.right || rect.right <= bounds.left)
+					setGutterInert(column);
+			}
+		};
+		const clipCustomGutters = () => {
+			const gutters = this.gutters.filter(gutter => !isBuiltInGutter(gutter));
+			if (!gutters.length) return;
+			const bounds = gutterHost.getBoundingClientRect();
+			const style = getComputedStyle(gutterHost);
+			const borderTop = parseFloat(style.borderTopWidth);
+			const borderBottom = parseFloat(style.borderBottomWidth);
+			const height = parseFloat(style.height);
+			const borderBoxHeight = style.boxSizing === 'border-box' ? height
+				: height + borderTop + borderBottom + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+			const scale = borderBoxHeight > 0 ? bounds.height / borderBoxHeight : 0;
+			const top = bounds.top + borderTop * scale;
+			const bottom = bounds.bottom - borderBottom * scale;
+			const clipped: HTMLElement[] = [];
+			for (const { element } of gutters) {
+				for (const control of [element, ...element.querySelectorAll('*')]) {
+					if (!(control instanceof HTMLElement) || control.inert ||
+						(control.tabIndex < 0 && !control.hasAttribute('tabindex') &&
+							!control.hasAttribute('contenteditable') && !control.part.contains('gutter-element') &&
+							!control.shadowRoot && !control.localName.includes('-')))
+						continue;
+					const rect = control.getBoundingClientRect();
+					if ((rect.width || rect.height) && (top >= bottom || rect.top >= bottom || rect.bottom <= top))
+						clipped.push(control);
 				}
 			}
+			for (const control of clipped) setGutterInert(control);
 		};
 		const renderGutters = (offset: number, viewportHeight: number) => {
 			const lines = gutterLines();
@@ -2107,7 +2137,8 @@ canvas {
 			const first = lines[0], last = lines.at(-1);
 			if (nextInset > inset && first && last)
 				gutterRange = { start: this.folding.rowAt(first.row), end: this.folding.rowAt(last.row) };
-			if (nextInset !== inset) clipGutters();
+			if (nextInset !== inset) clipGutterColumns();
+			clipCustomGutters();
 		};
 		host.append(
 			gutterHost,
