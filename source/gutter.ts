@@ -216,6 +216,7 @@ export function gutterMarkers(): SourceGutterMarkers {
 
 export function foldGutter(fold: SourceFoldFeature): SourceGutter {
 	const element = createPart('gutter fold-gutter');
+	element.className = 'source-fold-gutter';
 	let cells = new Map<number, HTMLElement>();
 	return builtIn({
 		element,
@@ -244,13 +245,11 @@ export function foldGutter(fold: SourceFoldFeature): SourceGutter {
 			}
 			for (const [line, cell] of cells) if (!next.has(line)) cell.remove();
 			for (const cell of next.values()) if (cell.parentElement !== element) element.append(cell);
-			if (!!cells.size !== !!next.size) element.style.width = next.size ? '2ch' : '';
 			cells = next;
 		},
 		reset() {
 			cells.clear();
 			element.replaceChildren();
-			element.style.width = '';
 		},
 	});
 }

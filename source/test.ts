@@ -5582,6 +5582,30 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 	});
 
 	a.test('gutters', it => {
+		it.testElement('preserves an explicit fold gutter width', async (a: TestApi) => {
+			const { source } = await createSourceEditor(a, '{\nhello\n}');
+			const fold = foldGutter(source.fold);
+			fold.element.style.width = '4ch';
+			source.gutters = [fold];
+			await a.sleep(75);
+			a.equal(fold.element.childElementCount, 0, 'starts without fold controls');
+			a.equal(fold.element.style.width, '4ch');
+			const width = fold.element.getBoundingClientRect().width;
+			a.ok(width > 0);
+
+			source.highlighter = foldHighlighter;
+			await a.sleep(75);
+			a.ok(fold.element.querySelector('button'), 'renders a fold control');
+			a.equal(fold.element.style.width, '4ch');
+			a.equal(fold.element.getBoundingClientRect().width, width);
+
+			source.setText('plain text');
+			await a.sleep(75);
+			a.equal(fold.element.childElementCount, 0, 'reset removes the fold control');
+			a.equal(fold.element.style.width, '4ch');
+			a.equal(fold.element.getBoundingClientRect().width, width);
+		});
+
 		it.testElement('aligns every text paint with the current gutters', async (a: TestApi) => {
 			const source = a.element(Source);
 			source.style.cssText = 'display:block;width:320px;height:160px;font:12px monospace';

@@ -685,6 +685,7 @@ canvas {
 }
 #gutters > [part~="gutter"]:not(:empty),
 #gutters > [part~="gutter-group"] > [part~="gutter"]:not(:empty) { min-width: 1em; }
+#gutters > .source-fold-gutter:not(:empty) { width: 2ch; }
 #gutters > [part~="gutter-group"] { display: flex; }
 #gutters [part~="line-numbers"] { text-align: right; }
 #gutters [part~="gutter-element"] {
