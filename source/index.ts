@@ -32,7 +32,7 @@ export type {
 import { type BufferChange, type BufferPosition } from './buffer.js';
 import { createTextInput, type TextInputUpdate } from './input.js';
 import { Code } from './code.js';
-import { type SourceGutter } from './gutter.js';
+import { type SourceGutter, type ViewportGutterContext } from './gutter.js';
 import { SourceFolding, type SourceFoldFeature, type SourceFoldSpan } from './fold.js';
 import { columnWidth } from './column.js';
 import type { SourceToken, SourceTokenSpan } from './highlight.js';
@@ -667,6 +667,7 @@ canvas {
 #body { height:100%; position:relative; }
 #gutters {
 	background: var(--cxl-color-surface-container, Canvas);
+	box-sizing: border-box;
 	color: var(--cxl-color-on-surface-variant, CanvasText);
 	cursor: default;
 	display: flex;
@@ -680,9 +681,10 @@ canvas {
 #gutters > [part~="gutter"],
 #gutters > [part~="gutter-group"] > [part~="gutter"] {
 	box-sizing: border-box;
-	min-width: 1em;
 	position: relative;
 }
+#gutters > [part~="gutter"]:not(:empty),
+#gutters > [part~="gutter-group"] > [part~="gutter"]:not(:empty) { min-width: 1em; }
 #gutters > [part~="gutter-group"] { display: flex; }
 #gutters [part~="line-numbers"] { text-align: right; }
 #gutters [part~="gutter-element"] {
@@ -2027,33 +2029,88 @@ canvas {
 	}
 
 	protected override initializeRenderer() {
-		const { decorationRenderer, host, refresh, text } = this;
+		const { decorationRenderer, gutterHost, host, refresh, text } = this;
 		this.rowHeights.clear();
 		const renderedHeights = new Map<number, number>();
+		const layoutRefresh = new Subject<{ dataLength: number; resetFrom?: number }>();
+		let inset = parseInt(host.style.getPropertyValue('--source-gutter-width'), 10) || 0;
+		let nextInset = inset;
+		let scrollTop = this.scrollTop;
+		let gutterRange: { start: number; end: number } | undefined;
+		const clippedColumns = new Set<HTMLElement>();
+		const measureLine = (line: number) => {
+			const spans = this.folding.spans(line);
+			return spans ? this.renderFoldedLine(line, spans) : text.renderLine(line, this.buffer.getLine(line), this.highlight.getLine(line));
+		};
 		const render = (index: number, order: number) => {
 			const line = this.folding.lineAt(index);
 			if (order === 0) {
-				for (const gutter of this.gutters)
-					gutter.render({
-						lines: text.toRender,
-						lineCount: this.buffer.getLineCount(),
-						offset: this.offsetY,
-					});
-				const width = `${this.gutterHost.offsetWidth}px`;
-				if (host.style.getPropertyValue('--source-gutter-width') !== width) {
-					host.style.setProperty('--source-gutter-width', width);
-					this.rowHeights.clear();
+				if (this.scrollTop !== scrollTop) gutterRange = undefined;
+				if (nextInset !== inset) {
+					inset = nextInset;
+					host.style.setProperty('--source-gutter-width', `${inset}px`);
 					text.resize();
 				}
 				text.begin(line);
 			}
-			const spans = this.folding.spans(line);
-			const rect = spans ? this.renderFoldedLine(line, spans) : text.renderLine(line, this.buffer.getLine(line), this.highlight.getLine(line));
+			const rect = measureLine(line);
 			renderedHeights.set(index, rect.offsetHeight);
 			return rect;
 		};
+		const gutterLines = () => {
+			const lines = text.toRender;
+			const first = lines[0], last = lines.at(-1);
+			if (!first || !last || !gutterRange) return lines;
+			const start = this.folding.rowAt(first.row), end = this.folding.rowAt(last.row);
+			if (start > gutterRange.end || end < gutterRange.start ||
+				(start <= gutterRange.start && end >= gutterRange.end)) return lines;
+			const length = lines.length;
+			for (let row = end + 1; row <= gutterRange.end; row++) measureLine(this.folding.lineAt(row));
+			const suffix = lines.splice(length);
+			let top = first.offsetTop;
+			for (let row = start - 1; row >= gutterRange.start; row--) {
+				const { offsetHeight } = measureLine(this.folding.lineAt(row));
+				const line = lines.at(-1);
+				top -= offsetHeight;
+				if (line) line.offsetTop = top;
+			}
+			return [...lines.splice(length).reverse(), ...lines, ...suffix];
+		};
+		const clearGutterClip = () => {
+			if (gutterHost.style.width) gutterHost.style.width = '';
+			for (const column of clippedColumns) column.inert = false;
+			clippedColumns.clear();
+		};
+		const clipGutters = () => {
+			gutterHost.style.width = `${inset}px`;
+			const bounds = gutterHost.getBoundingClientRect();
+			const columns = gutterHost.querySelectorAll<HTMLElement>(
+				':scope > :not([part~="gutter-group"]), :scope > [part~="gutter-group"] > *',
+			);
+			for (const column of columns) {
+				if (column.inert) continue;
+				const rect = column.getBoundingClientRect();
+				if (!bounds.width || !rect.width || rect.left >= bounds.right || rect.right <= bounds.left) {
+					column.inert = true;
+					clippedColumns.add(column);
+				}
+			}
+		};
+		const renderGutters = (offset: number, viewportHeight: number) => {
+			const lines = gutterLines();
+			const context: ViewportGutterContext = {
+				lines, lineCount: this.buffer.getLineCount(), offset, viewportHeight,
+			};
+			clearGutterClip();
+			for (const gutter of this.gutters) gutter.render(context);
+			nextInset = gutterHost.offsetWidth;
+			const first = lines[0], last = lines.at(-1);
+			if (nextInset > inset && first && last)
+				gutterRange = { start: this.folding.rowAt(first.row), end: this.folding.rowAt(last.row) };
+			if (nextInset !== inset) clipGutters();
+		};
 		host.append(
-			this.gutterHost,
+			gutterHost,
 			decorationRenderer.behindCanvas,
 			text.canvas,
 			decorationRenderer.aboveCanvas,
@@ -2069,15 +2126,18 @@ canvas {
 			onMutation(this, { attributes: true, attributeFilter: ['style', 'class'] })
 				.raf(() => this.resetRenderer()),
 			onResize(host).raf(() => {
+				gutterRange = undefined;
 				if (host.clientHeight > 0 && host.clientWidth > 0) text.resize();
 			}),
-			onResize(this.gutterHost).raf(() => this.resetRenderer()),
+			onResize(gutterHost).raf(() => {
+				if (gutterHost.offsetWidth !== inset) this.resetRenderer();
+			}),
 			virtualScroll({
 				host,
 				scrollElement: this,
 				scrollContainer: this.shadowRoot ?? undefined,
 				estimateSize: EstimatedRowHeight,
-				refresh: refresh.tap(({ dataLength, resetFrom = dataLength }) => {
+				refresh: merge(refresh.tap(() => { gutterRange = undefined; }), layoutRefresh).tap(({ dataLength, resetFrom = dataLength }) => {
 					for (const row of this.rowHeights.keys())
 						if (row >= resetFrom || row >= dataLength) this.rowHeights.delete(row);
 				}),
@@ -2085,30 +2145,29 @@ canvas {
 				dataLength: this.folding.visibleCount,
 				translate: false,
 			}).tap(event => {
+				scrollTop = this.scrollTop;
 				const last = text.toRender.at(-1);
-				const lastRow = last ? this.folding.rowAt(last.row) : -1;
+				if (!last) return;
+				const lastRow = this.folding.rowAt(last.row);
 				const measuredEnd = lastRow >= event.end || event.end === event.dataLength ? event.end : event.end - 1;
 				for (const [row, height] of renderedHeights)
 					if (event.atEnd || (row >= event.start - 1 && row < measuredEnd))
 						this.rowHeights.set(row, height);
-				if (event.end < this.folding.visibleCount && last &&
-					event.offset + last.offsetTop + last.height < host.clientHeight) {
-					for (let row = lastRow + 1; row < this.folding.visibleCount; row++) {
-						const rect = render(row, 1);
-						if (event.offset + rect.offsetTop + rect.offsetHeight >= host.clientHeight) break;
-					}
-					refresh.next({ dataLength: this.folding.visibleCount });
+				const viewportHeight = host.clientHeight;
+				let bottom = event.offset + last.offsetTop + last.height;
+				const underfilled = lastRow + 1 < event.dataLength && bottom < viewportHeight;
+				for (let row = lastRow + 1; row < event.dataLength && bottom < viewportHeight; row++) {
+					const rect = render(row, 1);
+					bottom = event.offset + rect.offsetTop + rect.offsetHeight;
 				}
 				renderedHeights.clear();
+				renderGutters(event.offset, viewportHeight);
+				if (nextInset !== inset)
+					layoutRefresh.next({ dataLength: event.dataLength, resetFrom: 0 });
+				else if (underfilled) layoutRefresh.next({ dataLength: event.dataLength });
 				this.offsetY = event.offset;
 				text.commit(event.offset);
 				decorationRenderer.render();
-				for (const gutter of this.gutters)
-					gutter.render({
-						lines: text.toRender,
-						lineCount: this.buffer.getLineCount(),
-						offset: event.offset,
-					});
 				this.rendered();
 			}),
 			onFontsReady().tap(() => this.resetRenderer()),
@@ -2117,7 +2176,7 @@ canvas {
 				this.updateSearchDecorationStyle();
 				this.resetRenderer();
 			}),
-		);
+		).finalize(clearGutterClip);
 	}
 
 	protected override resetRenderer() {

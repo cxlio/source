@@ -8,6 +8,7 @@ import {
 	gutterMarkers,
 	lineNumbers,
 	foldGutter,
+	type SourceGutterRenderContext,
 	type SourceHighlighter,
 	type SourceToken,
 	type SourceChange,
@@ -5584,7 +5585,12 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 		it.testElement('aligns every text paint with the current gutters', async (a: TestApi) => {
 			const source = a.element(Source);
 			source.style.cssText = 'display:block;width:320px;height:160px;font:12px monospace';
-			source.setText('{\nhello\n}');
+			source.setText('one\ntwo\nthree');
+			const inset = () => {
+				const caret = source.geometry.caret(0);
+				a.assert(caret.status === 'visible');
+				return caret.bounds.x - source.getBoundingClientRect().left;
+			};
 			const canvas = source.shadowRoot?.querySelector('canvas[part="text"]');
 			a.assert(canvas instanceof HTMLCanvasElement);
 			const context = canvas.getContext('2d');
@@ -5597,10 +5603,18 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 				fillText.call(this, text, x, y, maxWidth);
 			};
 			try {
-				source.gutters = [lineNumbers(), foldGutter(source.fold)];
+				const numbers = lineNumbers();
+				const fold = foldGutter(source.fold);
+				source.gutters = [numbers];
 				await a.sleep(75);
-				a.ok(paints.some(paint => paint.width > 0), 'paints with gutters');
+				const numberInset = inset();
+				source.gutters = [numbers, fold];
+				await a.sleep(75);
+				a.equal(inset(), numberInset, 'an empty fold gutter adds no inset');
 				source.highlighter = foldHighlighter;
+				source.setText('{\nhello\n}');
+				await a.sleep(75);
+				a.ok(inset() > numberInset, 'a fold toggle restores the fold inset');
 				source.style.fontSize = '18px';
 				await a.sleep(40);
 				a.ok(source.shadowRoot?.querySelector('[part~="fold-toggle"]'), 'renders parsed fold controls');
@@ -5611,6 +5625,138 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 				a.ok(paints.some(paint => paint.width === 0), 'paints without gutters');
 				a.ok(paints.every(paint => Math.abs(paint.x - Math.round(paint.width)) < 1), 'text never paints at a stale gutter offset');
 			} finally { context.fillText = fillText; }
+		});
+
+		it.testElement('collapses marker columns outside the rendered rows and restores them on return', async (a: TestApi) => {
+			const { source } = await createSourceEditor(a, 'line\n'.repeat(100));
+			const markers = gutterMarkers();
+			const marker = document.createElement('button');
+			marker.textContent = '!';
+			let clicked = false;
+			marker.onclick = () => { clicked = true; };
+			const numbers = lineNumbers();
+			const fixed = document.createElement('div');
+			fixed.setAttribute('part', 'gutter');
+			fixed.style.width = '24px';
+			source.gutters = [numbers, markers, { element: fixed, render() {} }];
+			const gutters = source.shadowRoot?.querySelector('[part="gutters"]');
+			a.assert(gutters);
+			await a.sleep(75);
+			const width = () => gutters.getBoundingClientRect().width;
+			const emptyWidth = width();
+			a.equal(fixed.offsetWidth, 24, 'preserves an explicitly sized empty gutter');
+			markers.setGutterMarker(0, 'fold-gutter', marker);
+			await a.sleep(75);
+			const fullWidth = width();
+			a.equal(fullWidth - emptyWidth, 12, 'a marker named fold-gutter keeps the normal marker width');
+			source.scrollTop = 900;
+			await a.sleep(75);
+			a.equal(marker.isConnected, false);
+			a.equal(width(), emptyWidth, 'the empty marker column takes up no space');
+			source.scrollTop = 0;
+			await a.sleep(75);
+			a.equal(width(), fullWidth);
+			a.ok(marker.isConnected);
+			marker.click();
+			a.equal(clicked, true, 'the original marker remains interactive');
+		});
+
+		it.testElement('settles gutter width and text geometry at a wrapped viewport boundary', async (a: TestApi) => {
+			const source = a.element(Source);
+			source.style.cssText = 'display:block;width:43.5ch;height:119px;font:12px/20px monospace';
+			const markers = gutterMarkers();
+			source.gutters = [markers];
+			source.setText(`${'a'.repeat(43)}\n${'line\n'.repeat(40)}`);
+			const gutters = source.shadowRoot?.querySelector<HTMLElement>('[part="gutters"]');
+			a.assert(gutters);
+			await a.sleep(75);
+			const start = source.geometry.caret(0);
+			const before = source.geometry.caret(42);
+			a.assert(start.status === 'visible' && before.status === 'visible');
+			a.equal(before.bounds.y, start.bounds.y, 'the line fits without the marker');
+			const marker = document.createElement('button');
+			marker.textContent = '!';
+			markers.setGutterMarker(5, 'test-marker', marker);
+			const widths = [];
+			let aligned = true;
+			let clippedFocusable = false;
+			for (let frame = 0; frame < 12; frame++) {
+				await new Promise(requestAnimationFrame);
+				widths.push(gutters.offsetWidth);
+				const caret = source.geometry.caret(0);
+				aligned &&= caret.status === 'visible' &&
+					Math.abs(caret.bounds.x - source.getBoundingClientRect().left - gutters.offsetWidth) < 1;
+				if (!gutters.offsetWidth && marker.isConnected) {
+					marker.focus({ preventScroll: true });
+					clippedFocusable ||= source.shadowRoot?.activeElement === marker;
+					marker.blur();
+				}
+			}
+			a.ok(aligned, 'each frame exposes caret geometry at the displayed inset');
+			a.ok(!clippedFocusable, 'a marker cannot receive focus while its column is collapsed');
+			a.ok(widths.slice(-6).every(sample => sample === gutters.offsetWidth), 'gutter width does not alternate across frames');
+			a.ok(gutters.offsetWidth > 0 && marker.isConnected, 'keeps the marker rendered at the wrap boundary');
+			marker.focus();
+			a.ok(source.shadowRoot?.activeElement !== marker, 'a clipped marker cannot receive focus');
+			const wrapped = source.geometry.caret(42);
+			a.assert(wrapped.status === 'visible');
+			a.ok(wrapped.bounds.y > before.bounds.y, 'the marker inset wraps the line');
+			const clientX = wrapped.bounds.x + 1;
+			const clientY = wrapped.bounds.y + wrapped.bounds.height / 2;
+			source.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true, button: 0, pointerId: 1, clientX, clientY }));
+			source.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, composed: true, pointerId: 1 }));
+			a.equal(source.cursor.index, 42, 'pointer hit matches the wrapped caret');
+			markers.setGutterMarker(5, 'test-marker', null);
+			await a.sleep(75);
+			a.equal(gutters.offsetWidth, 0);
+			a.equalValues(source.geometry.caret(42), before, 'reclaiming the width restores caret geometry');
+		});
+
+		it.testElement('settles gutter width at the leading edge of a wrapped bottom viewport', async (a: TestApi) => {
+			for (const custom of [false, true]) {
+				const source = a.element(Source);
+				source.style.cssText = 'display:block;width:43.5ch;height:119px;font:12px/20px monospace';
+				const markers = gutterMarkers();
+				const column = document.createElement('div');
+				column.setAttribute('part', 'gutter');
+				const cell = document.createElement('div');
+				cell.setAttribute('part', 'gutter-element');
+				const marker = document.createElement('button');
+				marker.textContent = '!';
+				const gutter = { element: column, render({ lines, offset }: SourceGutterRenderContext) {
+					const line = lines.find(({ row }) => row === 40);
+					if (!line || !cell.childElementCount) cell.remove();
+					else {
+						cell.style.top = `${line.offsetTop + offset}px`;
+						cell.style.height = `${line.height}px`;
+						cell.inert = line.offsetTop + offset + line.height <= 0;
+						column.append(cell);
+					}
+				} };
+				source.gutters = custom ? [gutter] : [markers];
+				const value = `${'line\n'.repeat(40)}${Array(6).fill('a'.repeat(43)).join('\n')}`;
+				source.setText(value);
+				await a.sleep(75);
+				source.scrollTop = source.scrollHeight;
+				await a.sleep(75);
+				const gutters = source.shadowRoot?.querySelector<HTMLElement>('[part="gutters"]');
+				a.assert(gutters);
+				if (custom) {
+					cell.append(marker);
+					source.gutters = [gutter];
+				} else markers.setGutterMarker(40, 'test-marker', marker);
+				const widths = [];
+				for (let frame = 0; frame < 12; frame++) {
+					await new Promise(requestAnimationFrame);
+					widths.push(gutters.offsetWidth);
+				}
+				a.ok(widths.slice(-6).every(width => width === 12), `keeps the ${custom ? 'custom' : 'marker'} column without oscillation`);
+				a.ok(marker.isConnected, 'the boundary marker remains rendered');
+				a.equal(source.geometry.caret(value.length).status, 'visible');
+				marker.focus();
+				a.ok(source.shadowRoot?.activeElement !== marker, 'the clipped leading marker cannot receive focus');
+				source.remove();
+			}
 		});
 
 		it.testElement('renders line numbers and named gutter markers', async a => {

@@ -14,6 +14,10 @@ export interface SourceGutterRenderContext {
 	readonly offset: number;
 }
 
+export interface ViewportGutterContext extends SourceGutterRenderContext {
+	readonly viewportHeight?: number;
+}
+
 export interface SourceGutter {
 	readonly element: HTMLElement;
 	readonly changes?: Observable<unknown>;
@@ -108,7 +112,7 @@ class GutterMarkers implements SourceGutterMarkers {
 		this.#subject.next();
 	}
 
-	render({ lines, offset }: SourceGutterRenderContext) {
+	render({ lines, offset, viewportHeight }: ViewportGutterContext) {
 		this.element.replaceChildren();
 		for (const name of this.#counts.keys()) {
 			const column = this.#column(name);
@@ -120,7 +124,7 @@ class GutterMarkers implements SourceGutterMarkers {
 					cell = createPart('gutter-element', marker);
 					this.#cells.set(marker, cell);
 				}
-				place(cell, line, offset);
+				place(cell, line, offset, viewportHeight);
 				column.append(cell);
 			}
 			this.element.append(column);
@@ -183,9 +187,12 @@ function place(
 	element: HTMLElement,
 	line: SourceGutterLine,
 	offset: number,
+	viewportHeight = Infinity,
 ) {
-	element.style.top = `${line.offsetTop + offset}px`;
+	const top = line.offsetTop + offset;
+	element.style.top = `${top}px`;
 	element.style.height = `${line.height}px`;
+	element.inert = top >= viewportHeight || top + line.height <= 0;
 }
 
 export function lineNumbers(): SourceGutter {
@@ -198,12 +205,11 @@ export function gutterMarkers(): SourceGutterMarkers {
 
 export function foldGutter(fold: SourceFoldFeature): SourceGutter {
 	const element = createPart('gutter fold-gutter');
-	element.style.width = '2ch';
 	let cells = new Map<number, HTMLElement>();
 	return {
 		element,
 		changes: fold.onChange,
-		render({ lines, offset }) {
+		render({ lines, offset, viewportHeight }: ViewportGutterContext) {
 			const next = new Map<number, HTMLElement>();
 			for (const line of lines) {
 				const range = fold.range(line.row);
@@ -222,16 +228,18 @@ export function foldGutter(fold: SourceFoldFeature): SourceGutter {
 					button.setAttribute('aria-expanded', String(!range.closed));
 					button.setAttribute('aria-label', `${range.closed ? 'Expand' : 'Collapse'} fold at line ${line.row + 1}`);
 				}
-				place(cell, line, offset);
+				place(cell, line, offset, viewportHeight);
 				next.set(line.row, cell);
 			}
 			for (const [line, cell] of cells) if (!next.has(line)) cell.remove();
 			for (const cell of next.values()) if (cell.parentElement !== element) element.append(cell);
+			if (!!cells.size !== !!next.size) element.style.width = next.size ? '2ch' : '';
 			cells = next;
 		},
 		reset() {
 			cells.clear();
 			element.replaceChildren();
+			element.style.width = '';
 		},
 	};
 }
