@@ -4452,6 +4452,36 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			a.equal(source.cursor.index, 5);
 		});
 
+		it.testElement('moves down and reveals the next wrapped row at a scrolled viewport edge', async (a: TestApi) => {
+			const source = a.element(Source);
+			source.style.cssText = 'display:block;width:320px;height:160px;font:12px/20px monospace';
+			const prefix = `${'a'.repeat(880)}\n{\n`;
+			const value = prefix + 'b'.repeat(1000);
+			source.setText(value);
+			await a.sleep(75);
+			source.cursor.go(prefix.length - 2);
+			source.cursor.reveal('middle');
+			await a.sleep(50);
+
+			const row = source.geometry.fragments({ start: prefix.length, end: value.length }).at(-1);
+			a.assert(row, 'last visible wrapped row');
+			const start = row.start + 3;
+			const expected = row.end + 3;
+			source.cursor.go(start);
+			const scroll = source.scrollTop;
+			a.ok(scroll > 0, 'editor is scrolled');
+			a.equal(source.geometry.caret(start).status, 'visible');
+			a.equal(source.geometry.caret(expected).status, 'offscreen');
+
+			source.cursorY.next();
+			a.equal(source.cursor.index, expected, 'moves to the same column on the next visual row');
+			source.cursor.reveal();
+			await a.sleep(50);
+
+			a.ok(source.scrollTop > scroll, 'scrolls forward to reveal the caret');
+			a.equal(source.geometry.caret(expected).status, 'visible');
+		});
+
 		it.testElement('renders block selections across wrapped rows', async (a: TestApi) => {
 			const { source } = await createSourceEditor(
 				a,

@@ -63,7 +63,7 @@ export class HitTest {
 				return { part, sourceLine, top };
 			}
 			previous = sourceLine;
-			if (top > this.textCanvas.canvas.offsetHeight)
+			if (top + this.textCanvas.offsetY > this.textCanvas.canvas.offsetHeight)
 				return this.#getBoundaryLine(sourceLine, false);
 		}
 		return previous && this.#getBoundaryLine(previous, false);
