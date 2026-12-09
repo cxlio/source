@@ -2113,10 +2113,12 @@ canvas {
 			const top = bounds.top + borderTop * scale;
 			const bottom = bounds.bottom - borderBottom * scale;
 			const clipped: HTMLElement[] = [];
-			for (const { element } of gutters) {
-				for (const control of [element, ...element.querySelectorAll('*')]) {
+			for (const gutter of gutters) {
+				const { element, focusTargets } = gutter;
+				const controls = focusTargets ? focusTargets.call(gutter) : [element, ...element.querySelectorAll('*')];
+				for (const control of controls) {
 					if (!(control instanceof HTMLElement) || control.inert ||
-						(control.tabIndex < 0 && !control.hasAttribute('tabindex') &&
+						(!focusTargets && control.tabIndex < 0 && !control.hasAttribute('tabindex') &&
 							!control.hasAttribute('contenteditable') && !control.part.contains('gutter-element') &&
 							!control.shadowRoot && !control.localName.includes('-')))
 						continue;

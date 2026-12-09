@@ -5769,9 +5769,16 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 		it.testElement('settles gutter width at the leading edge of a wrapped bottom viewport', async (a: TestApi) => {
 			class ShadowGutterCell extends HTMLElement {}
 			customElements.define('test-shadow-gutter-cell', ShadowGutterCell);
-			for (const kind of ['marker', 'custom', 'scaled bordered custom', 'shadow custom']) {
-				const custom = kind !== 'marker';
-				const bordered = kind === 'scaled bordered custom';
+			const shadowCell = () => new ShadowGutterCell();
+			const cases = [
+				{ kind: 'marker' },
+				{ kind: 'custom', custom: true },
+				{ kind: 'scaled bordered custom', custom: true, bordered: true },
+				{ kind: 'shadow custom', custom: true, host: shadowCell },
+				{ kind: 'unmarked opaque', custom: true, opaque: true, host: () => document.createElement('div') },
+				{ kind: 'overflow opaque', custom: true, opaque: true, overflow: true, host: shadowCell },
+			];
+			for (const { kind, custom, bordered, opaque, overflow, host } of cases) {
 				const scale = bordered ? 1.5 : 1;
 				const source = a.element(Source);
 				source.style.cssText = 'display:block;width:43.5ch;height:119px;font:12px/20px monospace';
@@ -5786,20 +5793,27 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 				column.setAttribute('part', 'gutter');
 				const marker = document.createElement('button');
 				marker.textContent = '!';
-				const cell = kind === 'shadow custom' ? new ShadowGutterCell() : marker;
-				if (cell !== marker) cell.attachShadow({ mode: 'closed' }).append(marker);
+				const cell = host ? host() : marker;
+				const root = cell === marker ? undefined : cell.attachShadow({ mode: 'closed' });
+				root?.append(marker);
+				if (opaque)
+					marker.style.cssText = `position:absolute;left:0;top:${overflow ? 130 : 0}px;width:100%;height:20px;padding:0`;
 				if (custom) cell.style.cssText = 'position:absolute;left:0;width:100%;padding:0';
 				if (bordered) cell.setAttribute('part', 'gutter-element');
 				let showMarker = false;
-				const gutter = { element: column, render({ lines, offset }: SourceGutterRenderContext) {
-					const line = lines.find(({ row }) => row === 40);
-					if (!line || !showMarker) cell.remove();
-					else {
-						cell.style.top = `${line.offsetTop + offset}px`;
-						cell.style.height = `${line.height}px`;
-						if (!cell.isConnected) column.append(cell);
-					}
-				} };
+				const gutter = {
+					element: column,
+					...(opaque ? { focusTargets: () => cell.parentElement === column ? [marker] : [] } : {}),
+					render({ lines, offset }: SourceGutterRenderContext) {
+						const line = lines.find(({ row }) => row === 40);
+						if (!line || !showMarker) cell.remove();
+						else {
+							cell.style.top = `${line.offsetTop + offset}px`;
+							cell.style.height = `${line.height}px`;
+							if (!cell.isConnected) column.append(cell);
+						}
+					},
+				};
 				source.gutters = custom ? [gutter] : [markers];
 				const value = `${'line\n'.repeat(40)}${Array(6).fill('a'.repeat(43)).join('\n')}`;
 				source.setText(value);
@@ -5819,22 +5833,65 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 				}
 				a.ok(widths.slice(-6).every(width => width === 12), `keeps the ${kind} column without oscillation`);
 				a.ok(marker.isConnected, 'the boundary marker remains rendered');
-				a.equal(source.geometry.caret(value.length).status, 'visible');
-				marker.focus({ preventScroll: true });
-				a.ok(source.shadowRoot?.activeElement !== cell, `the clipped ${kind} cannot receive focus`);
-				if (custom) {
-					const viewport = gutters.getBoundingClientRect();
-					const clipTop = viewport.top + gutters.clientTop * scale;
-					const clipBottom = clipTop + gutters.clientHeight * scale;
-					const clipped = cell.getBoundingClientRect();
-					a.ok(clipped.bottom <= clipTop, 'the leading control is fully clipped');
-					if (bordered) a.ok(clipped.bottom > viewport.top, 'the clipped control ends inside the border');
-					source.scrollTop -= (clipTop - clipped.top + clipped.height / 2) / scale;
+				if (opaque) {
+					const before = document.createElement('button');
+					const after = document.createElement('button');
+					source.before(before);
+					source.after(after);
+					const bottom = source.scrollTop;
+					const start = source.geometry.caret(value.length - 43);
+					const end = source.geometry.caret(value.length);
+					a.equal(start.status, 'visible');
+					a.equal(end.status, 'visible');
+					a.assert(start.status === 'visible');
+					a.assert(end.status === 'visible');
+					a.equal(end.bounds.y - start.bounds.y, 20, 'the last row wraps at the displayed gutter width');
+					const checkFocus = async (visible: boolean) => {
+						a.ok(marker.isConnected, 'the same button is still rendered');
+						const rect = marker.getBoundingClientRect();
+						const viewport = gutters.getBoundingClientRect();
+						a.equal(rect.top < viewport.bottom && rect.bottom > viewport.top, visible, 'the button bounds match the expected visibility');
+						marker.focus({ preventScroll: true });
+						a.equal(root?.activeElement === marker, visible, 'programmatic focus follows the button bounds');
+						await editorAction(a, after, 'keyDown', 'Shift');
+						try {
+							await editorAction(a, after, 'press', 'Tab');
+							a.equal(root?.activeElement === marker, visible, 'native Tab follows the button bounds');
+							if (!visible) a.ok(document.activeElement === source || document.activeElement === before, 'native Tab skips the clipped button');
+						} finally {
+							await editorAction(a, after, 'keyUp', 'Shift');
+						}
+						a.equal(gutters.offsetWidth, 12, 'focus does not change gutter width');
+					};
+					a.ok(cell.getBoundingClientRect().bottom <= gutters.getBoundingClientRect().top, 'the host is fully above the gutter');
+					await checkFocus(!!overflow);
+					source.scrollTop = bottom - 220;
 					await a.sleep(75);
-					const visible = cell.getBoundingClientRect();
-					a.ok(visible.bottom > clipTop && visible.top < clipBottom, 'the leading control is now visible');
+					await checkFocus(!overflow);
+					source.scrollTop = bottom;
+					await a.sleep(75);
+					await checkFocus(!!overflow);
+					a.equalValues(source.geometry.caret(value.length), end, 'returning restores the same caret geometry');
+					before.remove();
+					after.remove();
+				} else {
+					a.equal(source.geometry.caret(value.length).status, 'visible');
 					marker.focus({ preventScroll: true });
-					a.equal(source.shadowRoot?.activeElement, cell, `the same ${kind} can receive focus when visible`);
+					a.ok(source.shadowRoot?.activeElement !== cell, `the clipped ${kind} cannot receive focus`);
+					if (custom) {
+						const viewport = gutters.getBoundingClientRect();
+						const clipTop = viewport.top + gutters.clientTop * scale;
+						const clipBottom = clipTop + gutters.clientHeight * scale;
+						const clipped = cell.getBoundingClientRect();
+						a.ok(clipped.bottom <= clipTop, 'the leading control is fully clipped');
+						if (bordered) a.ok(clipped.bottom > viewport.top, 'the clipped control ends inside the border');
+						source.scrollTop -= (clipTop - clipped.top + clipped.height / 2) / scale;
+						await a.sleep(75);
+						const visible = cell.getBoundingClientRect();
+						a.ok(visible.bottom > clipTop && visible.top < clipBottom, 'the leading control is now visible');
+						marker.focus({ preventScroll: true });
+						a.equal(source.shadowRoot?.activeElement, cell, `the same ${kind} can receive focus when visible`);
+					}
 				}
 				source.remove();
 			}

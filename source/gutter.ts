@@ -21,6 +21,7 @@ export interface ViewportGutterContext extends SourceGutterRenderContext {
 export interface SourceGutter {
 	readonly element: HTMLElement;
 	readonly changes?: Observable<unknown>;
+	focusTargets?(): readonly HTMLElement[];
 	render(context: SourceGutterRenderContext): void;
 	replaced?(change: BufferChange): void;
 	reset?(): void;
