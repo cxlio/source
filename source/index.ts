@@ -816,8 +816,9 @@ canvas {
 							return;
 						}
 						const lineHeight = $.fatCursor ? parseFloat(getComputedStyle($.scrollMeasure).height) : undefined;
-						const carets = visible.flatMap(({ selection }) => {
-							const caret = text.getCaret(buffer.positionAt(selection.head), lineHeight, $.wrapEnd);
+						const carets = visible.flatMap(({ selection, startPosition, endPosition }) => {
+							const headPosition = selection.head < selection.anchor ? startPosition : endPosition;
+							const caret = text.getCaret(headPosition, lineHeight, $.wrapEnd);
 							return caret ? [caret] : [];
 						});
 						cursor.setPositions(carets, $.offsetY, $.wrapEnd);
