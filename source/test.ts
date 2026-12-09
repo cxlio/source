@@ -5854,7 +5854,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 				{ kind: 'unmarked opaque', custom: true, opaque: true, host: () => document.createElement('div') },
 				{ kind: 'overflow opaque', custom: true, opaque: true, overflow: true, host: shadowCell },
 			];
-			for (const { kind, custom, bordered, opaque, overflow, host } of cases) {
+			const runCase = async ({ kind, custom, bordered, opaque, overflow, host }: (typeof cases)[number]) => {
 				const scale = bordered ? 1.5 : 1;
 				const source = a.element(Source);
 				source.style.cssText = 'display:block;width:43.5ch;height:119px;font:12px/20px monospace';
@@ -5879,7 +5879,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 				let showMarker = false;
 				const gutter = {
 					element: column,
-					...(opaque ? { focusTargets: () => cell.parentElement === column ? [marker] : [] } : {}),
+					...(opaque ? { focusTargets: () => [marker] } : {}),
 					render({ lines, offset }: SourceGutterRenderContext) {
 						const line = lines.find(({ row }) => row === 40);
 						if (!line || !showMarker) cell.remove();
@@ -5909,7 +5909,8 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 				}
 				a.ok(widths.slice(-6).every(width => width === 12), `keeps the ${kind} column without oscillation`);
 				a.ok(marker.isConnected, 'the boundary marker remains rendered');
-				if (opaque) {
+
+				const checkOpaqueFocus = async () => {
 					const before = document.createElement('button');
 					const after = document.createElement('button');
 					source.before(before);
@@ -5950,7 +5951,9 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 					a.equalValues(source.geometry.caret(value.length), end, 'returning restores the same caret geometry');
 					before.remove();
 					after.remove();
-				} else {
+				};
+
+				const checkLegacyFocus = async () => {
 					a.equal(source.geometry.caret(value.length).status, 'visible');
 					marker.focus({ preventScroll: true });
 					a.ok(source.shadowRoot?.activeElement !== cell, `the clipped ${kind} cannot receive focus`);
@@ -5968,9 +5971,14 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 						marker.focus({ preventScroll: true });
 						a.equal(source.shadowRoot?.activeElement, cell, `the same ${kind} can receive focus when visible`);
 					}
-				}
+				};
+
+				if (opaque) await checkOpaqueFocus();
+				else await checkLegacyFocus();
 				source.remove();
-			}
+			};
+
+			for (const testCase of cases) await runCase(testCase);
 		});
 
 		it.testElement('renders line numbers and named gutter markers', async a => {
