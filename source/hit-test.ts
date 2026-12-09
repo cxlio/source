@@ -47,7 +47,6 @@ export class HitTest {
 	}
 
 	#getLineAtPosition(y: number, snapWrapped?: boolean) {
-		let previous: SourceLine | undefined;
 		for (const sourceLine of this.textCanvas.toRender) {
 			const top = sourceLine.offsetTop;
 			if (y < top) return this.#getBoundaryLine(sourceLine, true);
@@ -61,11 +60,11 @@ export class HitTest {
 				);
 				return { part, sourceLine, top };
 			}
-			previous = sourceLine;
 			if (top + this.textCanvas.offsetY > this.textCanvas.canvas.offsetHeight)
 				return this.#getBoundaryLine(sourceLine, false);
 		}
-		return previous && this.#getBoundaryLine(previous, false);
+		const last = this.textCanvas.toRender.at(-1);
+		return last && this.#getBoundaryLine(last, false);
 	}
 
 	#getVisibleWrappedHit(sourceLine: SourceLine, localY: number) {

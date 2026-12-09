@@ -103,14 +103,13 @@ export function textCanvas(host: HTMLElement) {
 	}
 
 	function createLine(
-		range: Range,
 		y: number,
 		height: number,
 		chars: Character[],
 		hasTabs: boolean,
 		lineIndex: number,
 	): SubLine {
-		const text = range.toString();
+		const text = lineRange.toString();
 		const metrics = ctx.measureText('Mg');
 		const extraSpace =
 			height -
@@ -124,8 +123,8 @@ export function textCanvas(host: HTMLElement) {
 			height,
 			chars,
 			hasTabs,
-			endIndex: range.endOffset - 1,
-			startIndex: range.startOffset,
+			endIndex: lineRange.endOffset - 1,
+			startIndex: lineRange.startOffset,
 			lineIndex,
 		};
 	}
@@ -248,14 +247,7 @@ export function textCanvas(host: HTMLElement) {
 		} while (++i < end);
 
 		lineRange.setEnd(textN, i);
-		return createLine(
-			lineRange,
-			lineY,
-			lineHeight,
-			chars,
-			hasTabs,
-			lineIndex,
-		);
+		return createLine(lineY, lineHeight, chars, hasTabs, lineIndex);
 	}
 
 	function getVisibleSubLines(sourceLine: SourceLine, offsetY: number) {
@@ -463,7 +455,6 @@ export function textCanvas(host: HTMLElement) {
 	}
 
 	function getCharacterWidth(line: SubLine, index: number) {
-		if (!line.chars.length) return 1;
 		const local = index - line.startIndex;
 		return line.chars[
 			Math.min(Math.max(local, 0), line.chars.length - 1)
@@ -489,7 +480,7 @@ export function textCanvas(host: HTMLElement) {
 		}
 	}
 
-	function caretRect(sourceLine: SourceLine, ch: number, part?: SubLine, emptyX = 0, lineHeight?: number): TextRect {
+	function caretRect(sourceLine: SourceLine, ch: number, part: SubLine | undefined, emptyX: number, lineHeight?: number): TextRect {
 		return {
 			x: part ? getCharacterX(part, ch) : emptyX,
 			y: sourceLine.offsetTop + (lineHeight ? (part?.lineIndex ?? 0) * lineHeight : (part?.y ?? 0)),
