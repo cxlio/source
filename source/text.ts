@@ -58,6 +58,7 @@ export type SourceLine = {
 	text: string;
 	row: number;
 	offsetTop: number;
+	wrapped?: boolean;
 	spans?: readonly SourceTextSpan[];
 };
 
@@ -130,6 +131,7 @@ export function textCanvas(host: HTMLElement) {
 	}
 
 	function getCharIndexAtPoint(
+		sourceLine: SourceLine,
 		x: number,
 		y: number,
 	): [number, number] | undefined {
@@ -141,13 +143,10 @@ export function textCanvas(host: HTMLElement) {
 		range.setEnd(textN, len);
 		const lineRects = range.getClientRects();
 		let lineNumber = 0;
-		const firstRect = lineRects.item(0);
-		if (!firstRect) return;
-
-		y += firstRect.y;
+		y += measureElement.getBoundingClientRect().y;
 
 		for (const rect of lineRects) {
-			if (y >= rect.top && y <= rect.bottom) break;
+			if (y < rect.bottom) break;
 			lineNumber++;
 		}
 
@@ -156,13 +155,14 @@ export function textCanvas(host: HTMLElement) {
 		let charIndex = 0;
 		const lineRect = lineRects.item(lineNumber);
 
-		if (!lineRect) return;
+		if (!lineRect) {
+			sourceLine.wrapped = lineRects[0]?.top !== lineRects[lineRects.length - 1]?.top;
+			return;
+		}
 
 		while (low <= high) {
 			const mid = (low + high) >> 1;
-			range.setStart(textN, mid);
-			range.setEnd(textN, mid + 1);
-			const r = range.getBoundingClientRect();
+			const r = getCharRect(mid);
 
 			if (r.bottom < lineRect.top) {
 				low = mid + 1;
@@ -175,7 +175,6 @@ export function textCanvas(host: HTMLElement) {
 			} else if (x > r.right) {
 				low = mid + 1;
 			} else {
-				charIndex = mid;
 				break;
 			}
 		}
@@ -199,7 +198,7 @@ export function textCanvas(host: HTMLElement) {
 			}
 		}
 
-		return getCharIndexAtPoint(0, offsetY);
+		return getCharIndexAtPoint(sourceLine, 0, offsetY);
 	}
 
 	function getCharRect(i: number) {
@@ -504,18 +503,20 @@ export function textCanvas(host: HTMLElement) {
 		};
 	}
 
-	function getCaret(position: TextPosition, lineHeight?: number): TextRect | undefined {
+	function getCaret(position: TextPosition, lineHeight?: number, wrapEnd?: boolean): TextRect | undefined {
 		for (const sourceLine of toRender) {
 			const ch = projectedIndex(sourceLine, position);
 			if (ch === undefined) continue;
-			const parts = [...sourceLine.lines];
-			const part = parts.find(item => ch >= item.startIndex && (ch <= item.endIndex || ch === sourceLine.text.length && ch === item.endIndex + 1));
+			const target = wrapEnd && ch > 0 ? ch - 1 : ch;
+			const atEnd = ch === sourceLine.text.length;
+			const part = sourceLine.lines.find(item => target >= item.startIndex &&
+				(target <= item.endIndex || atEnd && ch === item.endIndex + 1));
 			if (!part && sourceLine.text.length) {
 				textN.textContent = sourceLine.text;
-				const rect = getCharRect(Math.min(ch, sourceLine.text.length - 1));
+				const rect = getCharRect(Math.min(target, sourceLine.text.length - 1));
 				const y = rect.y - measureElement.getBoundingClientRect().y;
 				return {
-					x: rect.x - host.getBoundingClientRect().x + (ch === sourceLine.text.length ? rect.width : 0),
+					x: rect.x - host.getBoundingClientRect().x + (atEnd || target !== ch ? rect.width : 0),
 					y: sourceLine.offsetTop + (lineHeight ? Math.floor((y + rect.height / 2) / lineHeight) * lineHeight : y),
 					width: rect.width,
 					height: lineHeight ?? rect.height,
@@ -675,6 +676,7 @@ export function textCanvas(host: HTMLElement) {
 		commit,
 		getCaret,
 		getVisibleCaret,
+		getVisibleParts: (line: SourceLine) => visibleParts.get(line),
 		getVisiblePosition,
 		getVisibleSelectionRects: (start: TextPosition, end: TextPosition) =>
 			getSelectionRects(start, end, visibleParts.keys(), line => visibleParts.get(line) ?? [], measureElement.offsetLeft),

@@ -30,15 +30,21 @@ export function sourceCursor(host: Element, text: HTMLCanvasElement) {
 		}
 	}
 
-	function setPositions(rects: readonly TextRect[], offset: number) {
+	function setPositions(rects: readonly TextRect[], offset: number, keepInView: boolean) {
 		stopBlinking();
-		carets = rects.map(rect => ({
-			x: rect.x | 0,
-			y: (rect.y + offset) | 0,
-			width: (options.type === 'block' ? rect.width : textCursorWidth) | 0,
-			height: rect.height | 0,
-			line: rect.line,
-		}));
+		carets = rects.map(rect => {
+			const width = (options.type === 'block' ? rect.width : textCursorWidth) | 0;
+			const x = rect.x | 0;
+			return {
+				x: keepInView
+					? Math.min(x, Math.max(0, Math.floor(canvas.width / (window.devicePixelRatio || 1)) - width))
+					: x,
+				y: (rect.y + offset) | 0,
+				width,
+				height: rect.height | 0,
+				line: rect.line,
+			};
+		});
 		cursor = carets.at(-1) ?? cursor;
 		if (!carets.length) return;
 		startBlinking();

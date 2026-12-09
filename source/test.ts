@@ -175,6 +175,12 @@ function paintedBounds(canvas: HTMLCanvasElement, width = canvas.width) {
 	return bottom < top ? undefined : { top, bottom };
 }
 
+function pointerMarker(a: TestApi, x: number, y: number) {
+	const marker = a.element('div');
+	marker.style.cssText = `position:absolute;pointer-events:none;left:${window.scrollX + x - 1}px;top:${window.scrollY + y - 1}px;width:2px;height:2px`;
+	return marker;
+}
+
 function paintedWidth(canvas: HTMLCanvasElement) {
 	const context = canvas.getContext('2d');
 	if (!context) return 0;
@@ -4613,6 +4619,84 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			a.ok((source.cursorY.getVisibleFirst() ?? 0) > 0, 'visible first line updates');
 		});
 
+		it.testElement('keeps clicks on the clipped bottom wrapped row', async (a: TestApi) => {
+			const source = a.element(Source);
+			source.style.cssText = 'display:block;width:225px;height:110px;font:16px/24px monospace;scrollbar-width:none';
+			const lines = Array.from({ length: 35 }, () => '0123456789'.repeat(8));
+			source.setText(lines.join('\n'));
+			await a.sleep(75);
+			source.scrollTop = 44;
+			await a.sleep(75);
+			if (source.scrollTop !== 44) {
+				source.scrollTop = 44;
+				await a.sleep(75);
+			}
+			const canvas = source.shadowRoot?.querySelector<HTMLCanvasElement>('canvas[part="cursor"]');
+			a.assert(canvas);
+			const click = async (x: number, y: number, offset: number, caretTop: number, scrollTop = 44) => {
+				const rect = canvas.getBoundingClientRect();
+				let trusted = false;
+				source.addEventListener('pointerdown', event => { trusted = event.isTrusted; }, { once: true });
+				const result = await a.action({ type: 'click', element: pointerMarker(a, rect.left + x, rect.top + y) });
+				a.ok(result.success, result.message ?? result.failureMessage);
+				a.ok(trusted, 'the browser delivered a trusted pointer hit');
+				a.equal(source.cursor.index, offset, `document offset at (${x}, ${y})`);
+				a.equal(paintedBounds(canvas)?.top, caretTop * window.devicePixelRatio, `painted caret row at (${x}, ${y})`);
+				a.equal(source.scrollTop, scrollTop, 'the click preserves vertical scroll');
+				a.equal(source.scrollLeft, 0, 'the click preserves horizontal scroll');
+			};
+			await click(53, 86, 110, 78);
+			await click(53, 101, 133, 102);
+			await click(53, 107, 133, 102);
+			await click(220, 107, 150, 102);
+
+			const rect = canvas.getBoundingClientRect();
+			const drag = await a.drag(
+				pointerMarker(a, rect.left + 53, rect.top + 101),
+				pointerMarker(a, rect.left + 53, rect.top + 86),
+			);
+			a.ok(drag.success, drag.message ?? drag.failureMessage);
+			a.equalValues(source.selection.ranges(), [{ start: 110, end: 161 }]);
+
+
+			source.scrollTop = 83;
+			await a.sleep(75);
+			await click(53, 109, 156, 87, 83);
+
+			source.scrollTop = 22;
+			await a.sleep(75);
+			await click(53, 0, 29, 4, 22);
+
+			source.scrollTop = 95;
+			await a.sleep(75);
+			source.style.width = '226px';
+			await a.sleep(75);
+			await click(53, 0, 87, 3, 95);
+
+			source.style.width = '240px';
+			source.style.letterSpacing = '0.4px';
+			source.scrollTop = 44;
+			await a.sleep(75);
+			await click(239, 107, 153, 102);
+
+			source.style.letterSpacing = '';
+			source.style.width = '225px';
+			lines[1] = '';
+			source.setText(lines.join('\n'));
+			source.scrollTop = 0;
+			await a.sleep(75);
+			source.scrollTop = 95;
+			await a.sleep(75);
+			source.style.width = '226px';
+			await a.sleep(75);
+			await click(53, 0, 81, 1, 95);
+
+			source.setText('0123456789');
+			source.scrollTop = 0;
+			await a.sleep(75);
+			await click(53, 10, 6, 2, 0);
+		});
+
 		it.testElement('select text with a real pointer drag', async (a: TestApi) => {
 			const { source, target } = await createSourceEditor(a, 'ABCDE');
 			const body = source.shadowRoot?.querySelector<HTMLElement>('#body');
@@ -4625,11 +4709,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			const lineHeight =
 				source.shadowRoot?.querySelector<HTMLElement>('#measure')
 					?.offsetHeight ?? 14;
-			const marker = (x: number, y = rect.top + lineHeight / 2) => {
-				const element = a.element('div');
-				element.style.cssText = `position:absolute;pointer-events:none;z-index:1000;left:${window.scrollX + x - 1}px;top:${window.scrollY + y - 1}px;width:2px;height:2px`;
-				return element;
-			};
+			const marker = (x: number, y = rect.top + lineHeight / 2) => pointerMarker(a, x, y);
 			const start = marker(rect.left + 2);
 			const end = marker(rect.left + width);
 			const whitespace = marker(
@@ -4770,11 +4850,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			const rect = body.getBoundingClientRect();
 			const edge = source.getBoundingClientRect().left + 2;
 			const lineHeight = measure.offsetHeight;
-			const marker = (y: number) => {
-				const element = a.element('div');
-				element.style.cssText = `position:absolute;pointer-events:none;z-index:1000;left:${window.scrollX + edge - 1}px;top:${window.scrollY + y - 1}px;width:2px;height:2px`;
-				return element;
-			};
+			const marker = (y: number) => pointerMarker(a, edge, y);
 			const start = marker(rect.top + lineHeight / 2);
 			const end = marker(rect.top + lineHeight * 2 + lineHeight / 2);
 

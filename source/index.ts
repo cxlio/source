@@ -644,6 +644,7 @@ export class Source extends Code {
 	protected readonly undoRecords: HistoryRecord[] = [];
 	protected undoSize = 0;
 	private inputEnabled = true;
+	private wrapEnd = false;
 
 	static {
 		component(Source, {
@@ -816,10 +817,10 @@ canvas {
 						}
 						const lineHeight = $.fatCursor ? parseFloat(getComputedStyle($.scrollMeasure).height) : undefined;
 						const carets = visible.flatMap(({ selection }) => {
-							const caret = text.getCaret(buffer.positionAt(selection.head), lineHeight);
+							const caret = text.getCaret(buffer.positionAt(selection.head), lineHeight, $.wrapEnd);
 							return caret ? [caret] : [];
 						});
-						cursor.setPositions(carets, $.offsetY);
+						cursor.setPositions(carets, $.offsetY, $.wrapEnd);
 						const activeCaret = text.getCaret(
 							buffer.positionAt($.selectionHead),
 						);
@@ -829,7 +830,7 @@ canvas {
 					let revealAlignment: SourceCursorAlignment = 'nearest';
 					function scrollToHead() {
 						const position = buffer.positionAt($.selectionHead);
-						const caret = text.getCaret(position);
+						const caret = text.getCaret(position, undefined, $.wrapEnd);
 						if (caret) {
 							const top = caret.y + $.offsetY;
 							const delta = (position: number, size: number, extent: number, align: SourceCursorAlignment) =>
@@ -996,13 +997,19 @@ canvas {
 						$.cursor.reveal();
 					}
 
-					function pointerPosition(event: PointerEvent) {
+					function pointerHit(event: PointerEvent, snapWrapped = false) {
 						const rect = host.getBoundingClientRect();
-						const caret = hitTest.getCaretAtPosition(
-							event.clientX - rect.left,
-							event.clientY - rect.top,
-						);
-						return caret && buffer.indexAt(caret.position);
+						const x = event.clientX - rect.left;
+						const y = event.clientY - rect.top;
+						const caret = hitTest.getCaretAtPosition(x, y, snapWrapped);
+						if (!caret) return;
+						const dragCaret = snapWrapped && !event.shiftKey ? hitTest.getCaretAtPosition(x, y) : undefined;
+						const index = buffer.indexAt(caret.position);
+						return {
+							index,
+							dragAnchor: dragCaret ? buffer.indexAt(dragCaret.position) : index,
+							wrapEnd: caret.wrapEnd,
+						};
 					}
 
 					function stopPointerSelection(event?: PointerEvent) {
@@ -1098,20 +1105,19 @@ canvas {
 						on($, 'pointerdown').tap(event => {
 							if (event.button !== 0) return;
 							if (event.composedPath().includes($.gutterHost)) return;
-							const position = pointerPosition(event);
-							if (position === undefined) return;
+							const hit = pointerHit(event, !event.altKey);
+							if (!hit) return;
 							event.preventDefault();
 							input.focus();
-							pointerAnchor = event.shiftKey
-								? $.selectionAnchor
-								: position;
+							const anchor = event.shiftKey ? $.selectionAnchor : hit.index;
+							pointerAnchor = event.shiftKey ? anchor : hit.dragAnchor;
 							pointerBlock = event.altKey;
 							$.setPointerCapture(event.pointerId);
 							if (pointerBlock)
-								$.setBlockSelectionState(pointerAnchor, position, false);
+								$.setBlockSelectionState(pointerAnchor, hit.index, false);
 							else {
 								$.blockAnchor = undefined;
-								$.setSelectionState(pointerAnchor, position, false);
+								$.setSelectionState(anchor, hit.index, false, false, hit.wrapEnd);
 							}
 						}),
 						on($, 'pointermove').tap(event => {
@@ -1120,11 +1126,11 @@ canvas {
 								stopPointerSelection(event);
 								return;
 							}
-							const position = pointerPosition(event);
-							if (position === undefined) return;
+							const hit = pointerHit(event);
+							if (!hit) return;
 							if (pointerBlock)
-								$.setBlockSelectionState(pointerAnchor, position, true);
-							else $.setSelectionState(pointerAnchor, position, true);
+								$.setBlockSelectionState(pointerAnchor, hit.index, true);
+							else $.setSelectionState(pointerAnchor, hit.index, true);
 						}),
 						on($, 'pointerup').tap(stopPointerSelection),
 						on($, 'pointercancel').tap(stopPointerSelection),
@@ -1924,8 +1930,9 @@ canvas {
 		head: number,
 		scroll: boolean,
 		preservePreferredX = false,
+		wrapEnd = false,
 	) {
-		this.setSelectionsState([{ anchor, head }], scroll, preservePreferredX);
+		this.setSelectionsState([{ anchor, head }], scroll, preservePreferredX, wrapEnd);
 	}
 
 	protected setBlockSelectionState(
@@ -1973,6 +1980,7 @@ canvas {
 		selections: SelectionSnapshot,
 		scroll: boolean,
 		preservePreferredX = false,
+		wrapEnd = false,
 	) {
 		this.activeSearch = undefined;
 		if (!preservePreferredX) this.preferredX = this.preferredIndex = undefined;
@@ -1988,6 +1996,7 @@ canvas {
 		}
 		const changed = !this.selectionsEqual(this.selectionState, next);
 		this.selectionState = next;
+		this.wrapEnd = wrapEnd;
 		this.selectionSync?.(scroll);
 		if (changed) this.selectionSubject.next();
 	}
