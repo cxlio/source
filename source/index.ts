@@ -998,7 +998,7 @@ canvas {
 						$.cursor.reveal();
 					}
 
-					function pointerHit(event: PointerEvent, snapWrapped = false) {
+					function pointerHit(event: PointerEvent, snapWrapped?: boolean) {
 						const rect = host.getBoundingClientRect();
 						const x = event.clientX - rect.left;
 						const y = event.clientY - rect.top;
@@ -1930,8 +1930,8 @@ canvas {
 		anchor: number,
 		head: number,
 		scroll: boolean,
-		preservePreferredX = false,
-		wrapEnd = false,
+		preservePreferredX?: boolean,
+		wrapEnd?: boolean,
 	) {
 		this.setSelectionsState([{ anchor, head }], scroll, preservePreferredX, wrapEnd);
 	}

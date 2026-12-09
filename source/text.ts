@@ -132,16 +132,12 @@ export function textCanvas(host: HTMLElement) {
 
 	function getCharIndexAtPoint(
 		sourceLine: SourceLine,
-		x: number,
 		y: number,
 	): [number, number] | undefined {
 		const len = textN.length;
-		if (len === 0) return;
-
-		const range = document.createRange();
-		range.setStart(textN, 0);
-		range.setEnd(textN, len);
-		const lineRects = range.getClientRects();
+		lineRange.setStart(textN, 0);
+		lineRange.setEnd(textN, len);
+		const lineRects = lineRange.getClientRects();
 		let lineNumber = 0;
 		y += measureElement.getBoundingClientRect().y;
 
@@ -170,9 +166,9 @@ export function textCanvas(host: HTMLElement) {
 				high = mid - 1;
 			}
 			// same line, check x
-			else if (x < r.left) {
+			else if (0 < r.left) {
 				high = mid - 1;
-			} else if (x > r.right) {
+			} else if (0 > r.right) {
 				low = mid + 1;
 			} else {
 				break;
@@ -198,7 +194,7 @@ export function textCanvas(host: HTMLElement) {
 			}
 		}
 
-		return getCharIndexAtPoint(sourceLine, 0, offsetY);
+		return getCharIndexAtPoint(sourceLine, offsetY);
 	}
 
 	function getCharRect(i: number) {

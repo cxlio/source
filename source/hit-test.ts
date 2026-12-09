@@ -33,14 +33,7 @@ export class HitTest {
 		);
 		const charIndex = index === -1 ? part.chars.length - 1 : index;
 		const char = part.chars[charIndex];
-		if (!char)
-			return {
-				position: this.textCanvas.getPosition(sourceLine, part.startIndex),
-				x: 0,
-				y: top + part.y,
-				height: part.height,
-				line: sourceLine.row,
-			};
+		if (!char) return;
 		const isBefore = x < char.x + char.width / 2;
 		const indexAtCaret = part.startIndex + charIndex + (isBefore ? 0 : 1);
 		return {
@@ -53,12 +46,12 @@ export class HitTest {
 		};
 	}
 
-	#getLineAtPosition(y: number, snapWrapped = false) {
+	#getLineAtPosition(y: number, snapWrapped?: boolean) {
 		let previous: SourceLine | undefined;
 		for (const sourceLine of this.textCanvas.toRender) {
 			const top = sourceLine.offsetTop;
 			if (y < top) return this.#getBoundaryLine(sourceLine, true);
-			if (y >= top && y < top + sourceLine.height) {
+			if (y < top + sourceLine.height) {
 				const localY = y - top;
 				const wrapped = snapWrapped && this.#getVisibleWrappedHit(sourceLine, localY);
 				if (wrapped) return wrapped;
