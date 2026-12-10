@@ -12,8 +12,11 @@ export class HitTest {
 
 	getCaretAtPosition(x: number, y: number, snapWrapped = false) {
 		const { canvas, offsetY } = this.textCanvas;
-		const inViewport = snapWrapped && x >= 0 && y >= 0 && x < canvas.offsetWidth && y < canvas.offsetHeight;
-		const hit = this.#getLineAtPosition(y - offsetY, inViewport);
+		const viewportHeight = snapWrapped && x >= 0 && y >= 0 && x < canvas.offsetWidth
+			? canvas.offsetHeight
+			: -Infinity;
+		const inViewport = y < viewportHeight;
+		const hit = this.#getLineAtPosition(y - offsetY, inViewport ? viewportHeight - offsetY : undefined);
 		if (!hit) return;
 		const { part, sourceLine, top } = hit;
 		if (!part) {
@@ -46,14 +49,16 @@ export class HitTest {
 		};
 	}
 
-	#getLineAtPosition(y: number, snapWrapped?: boolean) {
+	#getLineAtPosition(y: number, viewportBottom?: number) {
 		for (const sourceLine of this.textCanvas.toRender) {
 			const top = sourceLine.offsetTop;
 			if (y < top) return this.#getBoundaryLine(sourceLine, true);
 			if (y < top + sourceLine.height) {
 				const localY = y - top;
-				const wrapped = snapWrapped && this.#getVisibleWrappedHit(sourceLine, localY);
-				if (wrapped) return wrapped;
+				if (viewportBottom !== undefined) {
+					const hit = this.#getViewportHit(sourceLine, localY, top + sourceLine.height > viewportBottom);
+					if (hit) return hit;
+				}
 				const part = sourceLine.lines.find(
 					line =>
 						localY >= line.y && localY <= line.y + line.height,
@@ -67,14 +72,18 @@ export class HitTest {
 		return last && this.#getBoundaryLine(last, false);
 	}
 
-	#getVisibleWrappedHit(sourceLine: SourceLine, localY: number) {
-		const visible = this.textCanvas.getVisibleParts(sourceLine);
+	#getViewportHit(sourceLine: SourceLine, localY: number, bottomClipped: boolean) {
+		const top = sourceLine.offsetTop;
 		const first = sourceLine.lines.find(() => true);
 		const wrapped = first
 			? first.startIndex !== 0 || first.endIndex + 1 < sourceLine.text.length
 			: sourceLine.wrapped;
-		if (!wrapped) return;
+		if (!wrapped) {
+			if (first && bottomClipped) return { part: first, sourceLine, top };
+			return;
+		}
 
+		const visible = this.textCanvas.getVisibleParts(sourceLine);
 		if (!visible?.length) {
 			const rows = this.textCanvas.toRender;
 			const index = rows.indexOf(sourceLine);
@@ -97,7 +106,7 @@ export class HitTest {
 				if (!gap) break;
 			}
 		}
-		return { part, sourceLine, top: sourceLine.offsetTop };
+		return { part, sourceLine, top };
 	}
 
 	#getBoundaryLine(sourceLine: SourceLine, first: boolean) {

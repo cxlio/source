@@ -4619,6 +4619,27 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			a.ok((source.cursorY.getVisibleFirst() ?? 0) > 0, 'visible first line updates');
 		});
 
+		it.testElement('honors the click column on a clipped unwrapped bottom row', async a => {
+			const source = a.element(Source);
+			source.style.cssText = 'display:block;width:225px;height:110px;font:16px/24px monospace;scrollbar-width:none';
+			source.setText(Array(35).fill('0123456789').join('\n'));
+			await a.sleep(75);
+			source.scrollTop = 109;
+			await a.sleep(75);
+			a.equal(source.scrollTop, 109, 'the tenth row starts three pixels above the viewport bottom');
+
+			const rect = source.getBoundingClientRect();
+			for (const [x, y, offset] of [[53, 92, 94], [53, 108, 105], [19, 108, 101]] as const) {
+				let trusted = false;
+				source.addEventListener('pointerdown', event => { trusted = event.isTrusted; }, { once: true });
+				const result = await a.action({ type: 'click', element: pointerMarker(a, rect.left + x, rect.top + y) });
+				a.ok(result.success, result.message ?? result.failureMessage);
+				a.ok(trusted, 'the browser delivered a trusted pointer hit');
+				a.equal(source.cursor.index, offset, `document offset at (${x}, ${y})`);
+				a.equal(source.scrollTop, 109, 'the click preserves vertical scroll');
+			}
+		});
+
 		it.testElement('keeps clicks on the clipped bottom wrapped row', async (a: TestApi) => {
 			const source = a.element(Source);
 			source.style.cssText = 'display:block;width:225px;height:110px;font:16px/24px monospace;scrollbar-width:none';
