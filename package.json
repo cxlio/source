@@ -4,9 +4,9 @@
 	"version": "0.0.0",
 	"homepage": "https://cxlio.github.io/docs/",
 	"devDependencies": {
-		"@cxl/build": "^1.0.0-beta",
+		"@cxl/build": "^1.6.0",
 		"@cxl/gbc.sdk": "file:../gbc/dist/sdk",
-		"@cxl/spec": "^1.1.0",
+		"@cxl/spec": "^1.2.1",
 		"@cxl/ui": "^6.2.0",
 		"@cxl/gbc.javascript": "file:../gbc/dist/javascript/package",
 		"@cxl/gbc.typescript": "file:../gbc/dist/typescript/package",

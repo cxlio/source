@@ -1,3 +1,4 @@
+import { firstValueFrom, timer } from '@cxl/ui';
 import { spec, type TestApi } from '@cxl/spec';
 import type { HighlightCheckpoint } from '@cxl/gbc.sdk';
 import { SourceHighlight, type SourceToken } from './highlight.js';
@@ -7,6 +8,8 @@ import { foldGutter, gutterMarkers, Source } from './index.js';
 import { SourceFolding } from './fold.js';
 import { textCanvas } from './text.js';
 import { loadSourceHighlighter } from './modes.js';
+
+const sleep = (ms: number) => firstValueFrom(timer(ms));
 
 const LineCount = 100_000;
 const HtmlLineCount = 10_000;
@@ -188,7 +191,7 @@ export default spec('Source line rendering benchmarks', async s => {
 		source.style.cssText =
 			'display:block;width:320px;height:160px;font:12px monospace';
 		source.setText(createLargeSource(HistoryLineCount));
-		await a.sleep(20);
+		await sleep(20);
 		const anchor = source.cursorY.range(0).start + 1;
 		let line = HistoryLineCount - 1;
 
@@ -217,7 +220,7 @@ export default spec('Source line rendering benchmarks', async s => {
 		source.style.cssText =
 			'display:block;width:320px;height:160px;font:12px monospace';
 		source.setText('alpha beta\n'.repeat(LineCount));
-		await a.sleep(20);
+		await sleep(20);
 		source.search.highlight('alpha');
 		let matching = true;
 		await a.benchmark(() => {
@@ -231,7 +234,7 @@ export default spec('Source line rendering benchmarks', async s => {
 		const source = a.element(Source);
 		source.style.cssText = 'display:block;width:600px;height:240px;font:12px monospace';
 		source.setText('  one.two  three!\n  four five\n\nsix');
-		await a.sleep(75);
+		await sleep(75);
 		source.cursor.go(15);
 		await a.benchmark(() => {
 			source.cursorY.next();
@@ -245,7 +248,7 @@ export default spec('Source line rendering benchmarks', async s => {
 		const source = a.element(Source);
 		source.style.cssText = 'display:block;width:320px;height:160px;font:12px monospace';
 		source.setText('longer\nx\nlongest');
-		await a.sleep(75);
+		await sleep(75);
 		source.cursor.go(5);
 		await a.benchmark(() => {
 			source.cursorY.nextLogical();
@@ -261,7 +264,7 @@ export default spec('Source line rendering benchmarks', async s => {
 		source.setText(createLargeSource(HistoryLineCount));
 		source.mode = 'javascript';
 		await loadSourceHighlighter(source.mode);
-		await a.sleep(100);
+		await sleep(100);
 		a.ok(
 			Boolean(source.getTokenAt(0)),
 			'tokenizer completed a navigation snapshot',
@@ -279,7 +282,7 @@ export default spec('Source line rendering benchmarks', async s => {
 		source.style.cssText =
 			'display:block;width:320px;height:160px;font:12px monospace';
 		source.setText(createLargeSource());
-		await a.sleep(20);
+		await sleep(20);
 		let painted = 0;
 		const decorations = source.decorations.create<number>({
 			layer: 'behind-text',

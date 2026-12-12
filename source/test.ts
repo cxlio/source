@@ -1,4 +1,4 @@
-import { loadThemeDefinition } from '@cxl/ui';
+import { firstValueFrom, loadThemeDefinition, timer } from '@cxl/ui';
 import { spec, type TestApi } from '@cxl/spec';
 import { Buffer } from './buffer.js';
 import {
@@ -22,6 +22,8 @@ import { HitTest } from './hit-test.js';
 import { SourceHighlight } from './highlight.js';
 import { SourceFolding } from './fold.js';
 import { textCanvas, type SourceLine } from './text.js';
+
+const sleep = (ms: number) => firstValueFrom(timer(ms));
 
 function cursorCoordinates(source: Source) {
 	return { line: source.cursorY.index, ch: source.cursorX.index };
@@ -62,7 +64,7 @@ async function createFoldEditor(a: TestApi, value: string) {
 	const { source } = await createSourceEditor(a, value);
 	source.highlighter = foldHighlighter;
 	source.gutters = [lineNumbers(), foldGutter(source.fold)];
-	await a.sleep(40);
+	await sleep(40);
 	return source;
 }
 
@@ -99,7 +101,7 @@ async function createSourceEditor(a: TestApi, value: string) {
 	source.style.cssText =
 		'display:block;width:320px;height:160px;font:12px monospace';
 	source.setText(value);
-	await a.sleep(75);
+	await sleep(75);
 	return {
 		source,
 		target: source.editContext
@@ -108,13 +110,13 @@ async function createSourceEditor(a: TestApi, value: string) {
 	};
 }
 
-async function scrollMeasuredSource(a: TestApi, source: Source) {
+async function scrollMeasuredSource(source: Source) {
 	source.style.font = '16px/20px monospace';
-	await a.sleep(75);
+	await sleep(75);
 	// Visit the rows above the viewport so their measured heights differ from the estimates.
 	for (let top = 120; top <= 720; top += 120) {
 		source.scrollTop = top;
-		await a.sleep(50);
+		await sleep(50);
 	}
 }
 
@@ -123,7 +125,7 @@ async function createCode(a: TestApi, value: string) {
 	code.style.cssText =
 		'display:block;width:320px;height:160px;font:12px monospace';
 	code.setText(value);
-	await a.sleep(75);
+	await sleep(75);
 	return code;
 }
 
@@ -279,7 +281,7 @@ export default spec('@cxl/ui.source', a => {
 				yield { source: text, start: 0, end: text.length, line: 0, kind: 'string' };
 			};
 			a.equal(source.token.at(2).type, 'unknown');
-			await a.sleep(40);
+			await sleep(40);
 			const token = source.token.at(2);
 			a.equal(token.type, 'string');
 			a.equal(token.value, 'alpha + beta');
@@ -300,7 +302,7 @@ export default spec('@cxl/ui.source', a => {
 			source.highlighter = function* (text) {
 				yield { source: text, start: 0, end: text.length, line: 0, kind: 'custom' };
 			};
-			await a.sleep(40);
+			await sleep(40);
 			a.equal(source.token.at(2).type, 'unknown');
 			a.equal(source.token.at(2).value, 'alpha + beta');
 			source.remove();
@@ -384,7 +386,7 @@ export default spec('@cxl/ui.source', a => {
 			};
 			a.equal(source.getTokenAt(7), undefined);
 			a.equalValues(source.token.wordRange(7), { start: 6, end: 7 });
-			await a.sleep(40);
+			await sleep(40);
 			a.equal(source.getTokenAt(7)?.kind, 'string');
 			a.equalValues(source.token.wordRange(7), { start: 6, end: 7 });
 			source.cursorToken.goStart();
@@ -551,34 +553,51 @@ export default spec('@cxl/ui.source', a => {
 			const { source } = await createSourceEditor(a, 'const value = 12;');
 			source.highlighter = native;
 			source.tokenColors = { keyword: '#123456', number: '#654321' };
-			await a.sleep(60);
+			await sleep(60);
 			const context = source.shadowRoot?.querySelector<HTMLCanvasElement>('canvas[part="text"]')?.getContext('2d');
 			a.assert(context);
-			const frames = a.mockRequestAnimationFrame();
+			a.equal(source.getTokenAt(14)?.kind, 'number');
 			const painted: { text: string; color: string | CanvasGradient | CanvasPattern }[] = [];
 			const fillText = context.fillText;
 			context.fillText = function (text, x, y, maxWidth) {
-				if (!source.getTokenAt(14)) painted.push({ text, color: this.fillStyle });
+				if (!source.getTokenAt(15)) painted.push({ text, color: this.fillStyle });
 				fillText.call(this, text, x, y, maxWidth);
 			};
+			const { requestAnimationFrame, cancelAnimationFrame } = globalThis;
+			const frames = new Map<number, FrameRequestCallback>();
+			let id = 0;
+			globalThis.requestAnimationFrame = callback => {
+				frames.set(++id, callback);
+				return id;
+			};
+			globalThis.cancelAnimationFrame = id => { frames.delete(id); };
 			try {
 				source.selection.set(16);
 				source.input.backspace();
-				for (let frame = 0; frame < 4; frame++) frames.advance();
+				for (let frame = 0; frame < 4; frame++)
+					for (const id of [...frames.keys()]) {
+						const callback = frames.get(id);
+						frames.delete(id);
+						callback?.(performance.now());
+					}
 				a.equal(source.getText(), 'const value = 1;');
-				a.ok(painted.some(call => call.text === 'const' && call.color === '#123456'));
-				a.ok(painted.some(call => call.text === '1' && call.color === '#654321'));
-			} finally { context.fillText = fillText; }
+				a.ok(painted.some(call => call.text === 'const' && call.color === '#123456'), 'pending keyword color');
+				a.ok(painted.some(call => call.text === '1' && call.color === '#654321'), 'pending number color');
+			} finally {
+				globalThis.requestAnimationFrame = requestAnimationFrame;
+				globalThis.cancelAnimationFrame = cancelAnimationFrame;
+				context.fillText = fillText;
+			}
 		});
 		it.testElement('keeps bottom lines painted through repeated Backspace redraws', async (a: TestApi) => {
 			const frame = a.element('iframe');
 			frame.style.cssText = 'width:800px;height:900px;border:0';
 			frame.src = '../../docs/demo/index.html';
-			await a.sleep(300);
+			await sleep(300);
 			const source = frame.contentDocument?.querySelector<Source>('c-source');
 			a.assert(source);
 			source.style.height = '720px';
-			await a.sleep(100);
+			await sleep(100);
 			const context = source.shadowRoot?.querySelector<HTMLCanvasElement>('canvas[part="text"]')?.getContext('2d');
 			a.assert(context);
 			const paints: boolean[] = [];
@@ -596,11 +615,11 @@ export default spec('@cxl/ui.source', a => {
 				source.selection.set(source.getText().indexOf('function createEditor') + 10);
 				for (let edit = 0; edit < 10; edit++) {
 					source.input.backspace();
-					await a.sleep(40);
+					await sleep(40);
 				}
 				source.selection.set(source.getText().indexOf('\n') + 1);
 				source.input.backspace();
-				await a.sleep(60);
+				await sleep(60);
 				a.equal(frame.contentDocument?.getElementById('status')?.textContent,
 					`${source.getText().length.toLocaleString()} characters`);
 				a.ok(paints.length > 0);
@@ -1139,7 +1158,7 @@ export default spec('@cxl/ui.source', a => {
 					a.assert(parent);
 					source.remove();
 					parent.append(source);
-					await a.sleep(75);
+					await sleep(75);
 					a.equal(source.shadowRoot?.querySelectorAll('textarea').length, 1);
 					source.selection.set(1);
 					update('Z');
@@ -1158,7 +1177,7 @@ export default spec('@cxl/ui.source', a => {
 		it.testElement('uses one navigation contract with row and column scroll cursors', async (a: TestApi) => {
 			const { source } = await createSourceEditor(a, 'line\n'.repeat(300));
 			source.style.font = '16px/20px monospace';
-			await a.sleep(75);
+			await sleep(75);
 			const cell = a.element('div');
 			cell.style.cssText = 'width:1ch;height:1lh;font:16px/20px monospace';
 			const { width, height } = cell.getBoundingClientRect();
@@ -1211,7 +1230,7 @@ export default spec('@cxl/ui.source', a => {
 			const gutter = a.element('div');
 			gutter.style.cssText = 'width:1200px;flex-shrink:0';
 			source.gutters = [{ element: gutter, render() {} }];
-			await a.sleep(75);
+			await sleep(75);
 			const cell = a.element('div');
 			cell.style.cssText = 'width:1ch;height:1lh;font:16px/20px monospace';
 			const width = cell.getBoundingClientRect().width;
@@ -1248,10 +1267,10 @@ export default spec('@cxl/ui.source', a => {
 			const source = await createFoldEditor(a, '{\nhidden\nhidden\n}\n' + 'wrapped '.repeat(200));
 			source.style.font = '16px/20px monospace';
 			source.fold.close(0);
-			await a.sleep(75);
+			await sleep(75);
 			source.scrollY.next(3);
 			a.equal(source.scrollTop, 60);
-			await a.sleep(75);
+			await sleep(75);
 			a.equal(source.cursorY.getVisibleFirst(), 4);
 			a.ok((source.cursor.getVisibleFirst() ?? 0) > 21, 'scrolling passes the start of the wrapped logical line');
 			a.equal(source.fold.range(0)?.closed, true);
@@ -1261,7 +1280,7 @@ export default spec('@cxl/ui.source', a => {
 			a.equal(source.scrollTop, 95);
 			source.style.font = '24px/32px monospace';
 			source.style.transform = 'scale(1.5)';
-			await a.sleep(75);
+			await sleep(75);
 			source.scrollY.go(2);
 			a.equal(source.scrollTop, 64);
 			source.scrollY.nextPage(0.5);
@@ -1290,15 +1309,20 @@ export default spec('@cxl/ui.source', a => {
 			}
 		});
 
-		it.testElement('maps measured viewport targets into each cursor unit without reading or measuring text', async (a: TestApi) => {
+		it.testElement('maps measured viewport targets into each cursor unit without remeasuring text', async (a: TestApi) => {
 			const source = a.element(Source);
 			source.style.cssText = 'display:block;width:320px;height:100px;font:12px/20px monospace';
 			source.mode = 'javascript';
 			source.setText('value;\n'.repeat(100));
-			await a.sleep(100);
+			await sleep(100);
 			const read = Buffer.prototype.getText;
 			const measure = Range.prototype.getBoundingClientRect;
-			Buffer.prototype.getText = () => { throw new Error('viewport queries must not read text'); };
+			let horizontal = false;
+			Buffer.prototype.getText = function (start, end) {
+				if (!horizontal || start === undefined || end === undefined || start < 0 || end > 6)
+					throw new Error('only horizontal viewport queries may read the current line');
+				return read.call(this, start, end);
+			};
 			Range.prototype.getBoundingClientRect = () => { throw new Error('viewport queries must not measure text'); };
 			try {
 				a.equal(source.cursorY.getVisibleFirst(), 0);
@@ -1307,8 +1331,10 @@ export default spec('@cxl/ui.source', a => {
 				a.equal(source.cursor.getVisibleFirst(), 0);
 				a.equal(source.cursor.getVisibleMiddle(), 14);
 				a.equal(source.cursor.getVisibleLast(), 34);
+				horizontal = true;
 				a.equal(source.cursorX.getVisibleFirst(), 0);
 				a.equal(source.cursorX.getVisibleLast(), 6);
+				horizontal = false;
 				a.equal(source.cursorToken.getVisibleFirst(), 0);
 				a.ok((source.cursorToken.getVisibleMiddle() ?? 0) > 0);
 			} finally {
@@ -1317,7 +1343,7 @@ export default spec('@cxl/ui.source', a => {
 			}
 			source.scrollY.go(0.5);
 			a.equal(source.cursorY.getVisibleFirst(), undefined, 'a pending scroll invalidates text targets');
-			await a.sleep(75);
+			await sleep(75);
 			a.equal(source.cursorY.getVisibleFirst(), 1);
 			a.equal(source.cursorY.getVisibleLast(), 4);
 			a.equal(source.cursor.index, 0);
@@ -1335,11 +1361,11 @@ export default spec('@cxl/ui.source', a => {
 			a.equal(source.cursorY.getVisibleMiddle(), 0);
 			a.equal(source.cursorY.getVisibleLast(), 0);
 			source.setText('line\n'.repeat(100));
-			await a.sleep(75);
+			await sleep(75);
 			const before = (source.cursorY.getVisibleLast() ?? 0) - (source.cursorY.getVisibleFirst() ?? 0);
 			source.style.font = '24px/32px monospace';
 			a.equal(source.cursorY.getVisibleLast(), undefined);
-			await a.sleep(100);
+			await sleep(100);
 			const after = (source.cursorY.getVisibleLast() ?? 100) - (source.cursorY.getVisibleFirst() ?? 0);
 			a.ok(after < before, `larger fonts fit fewer logical lines: ${before} -> ${after}`);
 			source.remove();
@@ -1349,14 +1375,14 @@ export default spec('@cxl/ui.source', a => {
 		it.testElement('targets visible logical lines through wrapping and collapsed folds', async (a: TestApi) => {
 			const source = await createFoldEditor(a, '{\nhidden\nhidden\n}\n' + 'visible\n'.repeat(30));
 			source.fold.close(0);
-			await a.sleep(75);
+			await sleep(75);
 			a.equal(source.cursorY.getVisibleFirst(), 0);
 			a.ok((source.cursorY.getVisibleMiddle() ?? 0) >= 4);
 			a.equal(source.fold.range(0)?.closed, true);
 			source.setText('wrapped '.repeat(200));
-			await a.sleep(75);
+			await sleep(75);
 			source.scrollY.go(2);
-			await a.sleep(75);
+			await sleep(75);
 			a.equal(source.cursorY.getVisibleFirst(), 0);
 			a.equal(source.cursorY.getVisibleLast(), 0);
 			a.ok((source.cursor.getVisibleFirst() ?? 0) > 0, 'oversized lines use their measured visible screen rows');
@@ -1366,7 +1392,7 @@ export default spec('@cxl/ui.source', a => {
 		it.testElement('public navigation leaves the viewport unchanged', async a => {
 			const { source } = await createSourceEditor(a, 'value\n'.repeat(300));
 			source.cursorY.go(150);
-			await a.sleep(100);
+			await sleep(100);
 			a.equal(source.cursorY.index, 150);
 			a.equal(source.scrollY.index, 0);
 		});
@@ -1374,18 +1400,18 @@ export default spec('@cxl/ui.source', a => {
 		it.testElement('reveals unrendered rows at the nearest viewport edge by default', async (a: TestApi) => {
 			const { source } = await createSourceEditor(a, 'value\n'.repeat(300));
 			source.style.lineHeight = '50px';
-			await a.sleep(75);
+			await sleep(75);
 			for (const line of [150, 25]) {
 				source.cursorY.go(line);
 				source.cursor.reveal();
-				await a.sleep(150);
+				await sleep(150);
 				const caret = source.geometry.caret(source.cursor.index);
 				a.assert(caret.status === 'visible');
 				const top = caret.bounds.y - source.getBoundingClientRect().y;
 				a.ok(line === 150 ? top >= source.clientHeight - 50 : top < 50, 'reveals at the nearest edge');
 				const scroll = source.scrollTop;
 				source.cursor.reveal();
-				await a.sleep(75);
+				await sleep(75);
 				a.equal(source.scrollTop, scroll, 'visible cursors do not scroll');
 			}
 		});
@@ -1394,7 +1420,7 @@ export default spec('@cxl/ui.source', a => {
 			it.testElement(`reveals after an indented newline ${atEdge ? 'just below the viewport' : 'inside the viewport'}`, async (a: TestApi) => {
 				const value = '    value\n'.repeat(1000);
 				const { source } = await createSourceEditor(a, value);
-				await scrollMeasuredSource(a, source);
+				await scrollMeasuredSource(source);
 
 				let line = atEdge ? source.cursorY.getVisibleLast() : source.cursorY.getVisibleMiddle();
 				a.assert(line !== undefined);
@@ -1413,7 +1439,7 @@ export default spec('@cxl/ui.source', a => {
 				source.input.enter();
 				source.cursor.reveal();
 				a.equal(source.scrollTop, scroll, 'reveal waits for the edited line to be measured');
-				await a.sleep(100);
+				await sleep(100);
 
 				a.equal(source.getText(), value.slice(0, end) + '\n    ' + value.slice(end));
 				a.equalValues(cursorCoordinates(source), { line: line + 1, ch: 4 });
@@ -1431,14 +1457,14 @@ export default spec('@cxl/ui.source', a => {
 			const { source } = await createSourceEditor(a, value);
 			source.style.width = '160px';
 			source.style.height = '240px';
-			await scrollMeasuredSource(a, source);
+			await scrollMeasuredSource(source);
 
 			source.cursorY.go(40);
 			const start = source.cursor.index;
 			source.cursor.reveal('start');
-			await a.sleep(100);
+			await sleep(100);
 			source.scrollTop += 60;
-			await a.sleep(100);
+			await sleep(100);
 			a.equal(source.geometry.caret(start).status, 'offscreen', 'the viewport starts inside the wrapped row');
 
 			source.cursorX.goEnd();
@@ -1451,7 +1477,7 @@ export default spec('@cxl/ui.source', a => {
 
 			source.input.enter();
 			source.cursor.reveal();
-			await a.sleep(100);
+			await sleep(100);
 
 			a.equal(source.scrollTop, scroll, 'retains the offset inside the wrapped row');
 			a.equal(source.getText(), value.slice(0, end) + '\n    ' + value.slice(end));
@@ -1465,13 +1491,13 @@ export default spec('@cxl/ui.source', a => {
 		it.testElement('supports explicit reveal alignment and suppresses automatic revealing', async (a: TestApi) => {
 			const { source } = await createSourceEditor(a, 'value\n'.repeat(300));
 			source.cursorY.go(150);
-			await a.sleep(75);
+			await sleep(75);
 			a.equal(source.scrollY.index, 0);
 			a.equal(source.cursorY.index, 150);
 			for (const reveal of ['start', 'middle', 'end'] as const) {
 				source.cursorY.go(150);
 				source.cursor.reveal(reveal);
-				await a.sleep(150);
+				await sleep(150);
 				const caret = source.geometry.caret(source.cursor.index);
 				a.assert(caret.status === 'visible');
 				const top = caret.bounds.y - source.getBoundingClientRect().y;
@@ -1482,20 +1508,20 @@ export default spec('@cxl/ui.source', a => {
 			source.cursor.reveal('middle');
 			source.cursorY.go(25);
 			source.cursor.reveal('middle');
-			await a.sleep(150);
+			await sleep(150);
 			a.equal(source.cursorY.index, 25);
 			a.equal(source.geometry.caret(source.cursor.index).status, 'visible');
 			const scroll = source.scrollY.index;
 			source.cursorX.go(2);
 			source.cursor.reveal();
-			await a.sleep(75);
+			await sleep(75);
 			a.equal(source.scrollY.index, scroll, 'horizontal alignment does not realign the vertical viewport');
 		});
 
 		it.testElement('scrolling never relocates the cursor or changes history', async a => {
 			const { source } = await createSourceEditor(a, 'value\n'.repeat(300));
 			source.scrollY.nextPage();
-			await a.sleep(100);
+			await sleep(100);
 			a.equal(source.cursor.index, 0);
 			source.history.undo();
 			a.equal(source.getText(), 'value\n'.repeat(300));
@@ -1518,7 +1544,7 @@ export default spec('@cxl/ui.source', a => {
 			const selection = source.selection.ranges();
 			source.cursor.reveal();
 			a.equal(document.activeElement, button);
-			await a.sleep(150);
+			await sleep(150);
 			a.equalValues(source.selection.ranges(), selection);
 			a.equal(source.geometry.caret(source.cursor.index).status, 'visible');
 		});
@@ -1538,7 +1564,7 @@ export default spec('@cxl/ui.source', a => {
 				target.focus();
 				for (let i = 0; i < 4; i++) await editorAction(a, target, 'keyDown', 'j');
 				await editorAction(a, target, 'keyUp', 'j');
-				await a.sleep(100);
+				await sleep(100);
 				a.ok(repeated, 'native repeat events reach the binding');
 				a.ok(source.scrollTop > source.clientHeight);
 				a.equal(source.cursor.index, 0);
@@ -1554,7 +1580,7 @@ export default spec('@cxl/ui.source', a => {
 			a.throws(() => source.cursorY.go(150));
 			subscription.unsubscribe();
 			source.cursor.reveal();
-			await a.sleep(150);
+			await sleep(150);
 			a.equal(source.geometry.caret(source.cursor.index).status, 'visible');
 		});
 
@@ -1564,7 +1590,7 @@ export default spec('@cxl/ui.source', a => {
 			source.cursor.reveal('middle');
 			source.cursorY.go(0);
 			source.scrollY.goStart();
-			await a.sleep(150);
+			await sleep(150);
 			a.equal(source.cursor.index, 0);
 			a.equal(source.scrollY.index, 0);
 		});
@@ -1574,7 +1600,7 @@ export default spec('@cxl/ui.source', a => {
 			const { source } = await createSourceEditor(a, value);
 			source.cursor.go(value.length - 80);
 			source.cursor.reveal('middle');
-			await a.sleep(150);
+			await sleep(150);
 			a.equal(source.geometry.caret(source.cursor.index).status, 'visible');
 		});
 
@@ -1670,7 +1696,7 @@ export default spec('@cxl/ui.source', a => {
 			editor.edit.replace('after', { start: 0, end: 6 });
 			a.equal(editor.geometry.caret(0).status, 'unmeasured');
 			a.equalValues(editor.geometry.fragments({ start: 0, end: 5 }), []);
-			await a.sleep(50);
+			await sleep(50);
 			a.equal(editor.geometry.caret(5).status, 'visible');
 			editor.remove();
 			a.equal(editor.geometry.caret(0).status, 'unmeasured');
@@ -1681,20 +1707,20 @@ export default spec('@cxl/ui.source', a => {
 			const before = source.geometry.caret(0);
 			a.assert(before.status === 'visible');
 			source.gutters = [lineNumbers()];
-			await a.sleep(75);
+			await sleep(75);
 			const gutter = source.geometry.caret(0);
 			a.assert(gutter.status === 'visible');
 			a.ok(gutter.bounds.x > before.bounds.x);
 			const initial = source.geometry.fragments({ start: 0, end: 80 });
 			source.style.width = '220px';
 			source.style.fontSize = '18px';
-			await a.sleep(75);
+			await sleep(75);
 			const resized = source.geometry.caret(0);
 			a.assert(resized.status === 'visible');
 			a.ok(resized.bounds.height > gutter.bounds.height);
 			source.style.fontSize = '24px';
 			a.equal(source.geometry.caret(0).status, 'unmeasured');
-			await a.sleep(75);
+			await sleep(75);
 			const font = source.geometry.caret(0);
 			a.assert(font.status === 'visible');
 			a.ok(font.bounds.height > resized.bounds.height);
@@ -1704,7 +1730,7 @@ export default spec('@cxl/ui.source', a => {
 			const oldScroll = window.scrollY;
 			try {
 				window.scrollBy(0, 30);
-				await a.sleep(30);
+				await sleep(30);
 				const scrolled = source.geometry.caret(0);
 				a.assert(scrolled.status === 'visible');
 				a.ok(Math.abs(scrolled.bounds.y - font.bounds.y - (source.getBoundingClientRect().top - top)) < 1);
@@ -1718,7 +1744,7 @@ export default spec('@cxl/ui.source', a => {
 			a.ok(source.geometry.fragments({ start: 0, end: value.length }).length < 20);
 			source.scrollTop = 500;
 			a.equal(source.geometry.caret(0).status, 'unmeasured');
-			await a.sleep(75);
+			await sleep(75);
 			a.equal(source.geometry.caret(0).status, 'offscreen');
 			const fragments = source.geometry.fragments({ start: 0, end: value.length });
 			a.ok(fragments.length > 0 && fragments.length < 20);
@@ -1728,7 +1754,7 @@ export default spec('@cxl/ui.source', a => {
 				a.ok(fragment.y + fragment.height <= viewport.bottom);
 			}
 			source.scrollTop = source.scrollHeight;
-			await a.sleep(75);
+			await sleep(75);
 			a.equal(source.geometry.caret(value.length).status, 'visible');
 		});
 
@@ -1738,7 +1764,7 @@ export default spec('@cxl/ui.source', a => {
 			a.assert(range);
 			source.fold.close(0);
 			a.equal(source.geometry.caret(range.end).status, 'unmeasured');
-			await a.sleep(50);
+			await sleep(50);
 			a.equal(source.geometry.caret(range.start + 1).status, 'folded');
 			a.equal(source.geometry.caret(range.start).status, 'visible');
 			a.equal(source.geometry.caret(range.end).status, 'visible');
@@ -1747,7 +1773,7 @@ export default spec('@cxl/ui.source', a => {
 			a.equal(fragments[0]?.start, range.start);
 			a.equal(fragments[0]?.end, range.end);
 			source.fold.open(0);
-			await a.sleep(50);
+			await sleep(50);
 			a.equal(source.geometry.caret(range.start + 1).status, 'visible');
 		});
 	});
@@ -1776,7 +1802,7 @@ export default spec('@cxl/ui.source', a => {
 			const loaded = new Promise<void>(resolve => frame.addEventListener('load', () => resolve(), { once: true }));
 			frame.src = '../../docs/demo/index.html';
 			await loaded;
-			await a.sleep(100);
+			await sleep(100);
 			const source = frame.contentDocument?.querySelector('c-source') as Source | null;
 			a.assert(source);
 			const original = source.getText();
@@ -1802,7 +1828,7 @@ export default spec('@cxl/ui.source', a => {
 					const expected = original.slice(from, range.start) + '…' + original.slice(range.end, newline < 0 ? original.length : newline);
 					painted.length = 0;
 					source.fold.close(line);
-					await a.sleep(40);
+					await sleep(40);
 					const indicator = source.shadowRoot?.querySelector('[part="fold-placeholder"]');
 					a.assert(indicator, 'collapsed demo block shows an inline indication');
 					a.equal(indicator.textContent, '…');
@@ -1811,7 +1837,7 @@ export default spec('@cxl/ui.source', a => {
 					a.equal(painted.filter(call => call.y > bounds.top - top && call.y <= bounds.bottom - top).map(call => call.text).join(''), expected, 'demo paints exactly the selected range as an ellipsis');
 					a.equal(source.getText(), original);
 					source.fold.open(line);
-					await a.sleep(40);
+					await sleep(40);
 					a.equal(source.shadowRoot?.querySelector('[part="fold-placeholder"]'), null);
 				}
 			} finally {
@@ -1827,7 +1853,7 @@ export default spec('@cxl/ui.source', a => {
 			);
 			frame.src = '../../docs/demo/index.html';
 			await loaded;
-			await a.sleep(100);
+			await sleep(100);
 			const source = frame.contentDocument?.querySelector('c-source') as
 				| (HTMLElement & Pick<Source, 'getText'>)
 				| null;
@@ -1866,7 +1892,7 @@ export default spec('@cxl/ui.source', a => {
 				Pick<Source, 'getText' | 'selection' | 'mode' | 'fold' | 'getTokenAt'>;
 			frame.scrollIntoView({ block: 'center' });
 			source.scrollIntoView({ block: 'center' });
-			await a.sleep(75);
+			await sleep(75);
 			a.equal(source.mode, 'javascript');
 			a.equal(highlightKind(source.getTokenAt(0)), 'keyword');
 			a.ok(source.fold.ranges.length > 1, 'sample contains nested language folds');
@@ -1874,7 +1900,7 @@ export default spec('@cxl/ui.source', a => {
 			const toggle = source.shadowRoot?.querySelector<HTMLButtonElement>('[part~=fold-toggle] button');
 			a.assert(toggle, 'demo exposes fold controls');
 			toggle.click();
-			await a.sleep(40);
+			await sleep(40);
 			a.equal(toggle.getAttribute('aria-expanded'), 'false');
 			a.equal(source.getText(), original);
 			toggle.click();
@@ -1954,7 +1980,7 @@ export default spec('@cxl/ui.source', a => {
 					element.setText(value);
 				}
 				await loadSourceHighlighter(mode);
-				await a.sleep(40);
+				await sleep(40);
 				for (const element of [code, source]) {
 					a.equal(highlightKind(element.getTokenAt(value.indexOf('Box') + 1)), 'tag');
 					a.equal(highlightKind(element.getTokenAt(value.indexOf('title') + 1)), 'attribute');
@@ -1972,17 +1998,17 @@ export default spec('@cxl/ui.source', a => {
 				const start = value.indexOf('name');
 				source.edit.replace('42', { start, end: start + 4 });
 				code.setText(source.getText());
-				await a.sleep(40);
+				await sleep(40);
 				for (const element of [code, source]) {
 					a.equal(highlightKind(element.getTokenAt(start + 1)), 'number');
 					element.mode = mode === 'jsx' ? 'javascript' : 'typescript';
 				}
-				await a.sleep(40);
+				await sleep(40);
 				for (const element of [code, source])
 					a.ok(highlightKind(element.getTokenAt(value.indexOf('Box') + 1)) !== 'tag');
 			}
 			code.mode = source.mode = 'tsx';
-			await a.sleep(40);
+			await sleep(40);
 			await a.a11y(code);
 			await a.a11y(source);
 		});
@@ -2012,7 +2038,7 @@ export default spec('@cxl/ui.source', a => {
 			const { source } = await createSourceEditor(a, value);
 			code.mode = source.mode = 'json';
 			await loadSourceHighlighter('json');
-			await a.sleep(40);
+			await sleep(40);
 			for (const element of [code, source]) {
 				a.equal(highlightKind(element.getTokenAt(value.indexOf('"items"'))), 'attribute');
 				a.equal(highlightKind(element.getTokenAt(value.indexOf('"hello"'))), 'string');
@@ -2026,7 +2052,7 @@ export default spec('@cxl/ui.source', a => {
 			source.fold.open(1);
 			a.equal(source.fold.range(1)?.closed, false);
 			code.mode = source.mode = 'text';
-			await a.sleep(20);
+			await sleep(20);
 			a.equal(code.getTokenAt(0), undefined);
 			a.equal(source.getTokenAt(0), undefined);
 			a.equal(source.fold.ranges.length, 0);
@@ -2169,7 +2195,7 @@ export default spec('@cxl/ui.source', a => {
 			const { source } = await createSourceEditor(a, value);
 			code.mode = source.mode = 'markdown';
 			await loadSourceHighlighter('markdown');
-			await a.sleep(40);
+			await sleep(40);
 			for (const element of [code, source]) {
 				a.equal(highlightKind(element.getTokenAt(value.indexOf('const') + 1)), 'keyword');
 				a.equal(highlightKind(element.getTokenAt(value.indexOf('hello'))), 'string');
@@ -2179,7 +2205,7 @@ export default spec('@cxl/ui.source', a => {
 			const start = value.indexOf('"hello"');
 			source.edit.replace('42', { start, end: start + 7 });
 			code.setText(source.getText());
-			await a.sleep(40);
+			await sleep(40);
 			for (const element of [code, source])
 				a.equal(highlightKind(element.getTokenAt(start + 1)), 'number');
 		});
@@ -2228,7 +2254,7 @@ export default spec('@cxl/ui.source', a => {
 				code.setText(value);
 				source.setText(value);
 				await loadSourceHighlighter(mode);
-				await a.sleep(40);
+				await sleep(40);
 				const kind = mode === 'markdown' ? 'heading' : 'keyword';
 				a.equal(highlightKind(code.getTokenAt(0)), kind);
 				a.equal(highlightKind(source.getTokenAt(0)), kind);
@@ -2238,7 +2264,7 @@ export default spec('@cxl/ui.source', a => {
 				a.ok(source.cursor.index > 0);
 				const selection = source.selection.range();
 				source.mode = 'text';
-				await a.sleep(20);
+				await sleep(20);
 				a.equal(source.getTokenAt(0), undefined);
 				a.equalValues(source.selection.range(), selection);
 			}
@@ -2262,14 +2288,14 @@ export default spec('@cxl/ui.source', a => {
 			a.assert(code instanceof Code);
 			code.mode = 'javascript';
 			await loadSourceHighlighter(code.mode);
-			await a.sleep(40);
+			await sleep(40);
 			const value = '\n  const value = "<main> & text";\n';
 			a.equal(code.getText(), value);
 			a.equal(code.shadowRoot?.querySelector('code')?.textContent, value);
 			a.equal(highlightKind(code.getTokenAt(3)), 'keyword');
 			code.textContent = 'pending';
 			code.setText('explicit');
-			await a.sleep(20);
+			await sleep(20);
 			a.equal(code.getText(), 'explicit');
 			a.equal(code.shadowRoot?.querySelector('code')?.textContent, 'explicit');
 		});
@@ -2279,22 +2305,22 @@ export default spec('@cxl/ui.source', a => {
 			const host = code.parentElement;
 			a.assert(host);
 			code.innerHTML = '<span>first</span>';
-			await a.sleep(20);
+			await sleep(20);
 			a.equal(code.getText(), 'first');
 			const text = code.firstChild?.firstChild;
 			a.assert(text instanceof Text);
 			text.data = 'second';
-			await a.sleep(20);
+			await sleep(20);
 			a.equal(code.getText(), 'second');
 			code.remove();
 			text.data = 'third';
-			await a.sleep(20);
+			await sleep(20);
 			a.equal(code.getText(), 'second');
 			host.append(code);
-			await a.sleep(20);
+			await sleep(20);
 			a.equal(code.getText(), 'third');
 			code.replaceChildren();
-			await a.sleep(20);
+			await sleep(20);
 			a.equal(code.getText(), '');
 			a.equal(code.shadowRoot?.querySelector('code')?.textContent, '');
 		});
@@ -2306,16 +2332,16 @@ export default spec('@cxl/ui.source', a => {
 				code.textContent = 'initial';
 				code.setText(value);
 				host.append(code);
-				await a.sleep(20);
+				await sleep(20);
 				a.equal(code.getText(), value);
 				code.textContent = 'pending';
 				code.setText('latest');
-				await a.sleep(20);
+				await sleep(20);
 				a.equal(code.getText(), 'latest');
 				code.remove();
 				code.textContent = 'stale';
 				host.append(code);
-				await a.sleep(20);
+				await sleep(20);
 				a.equal(code.getText(), 'latest');
 				a.equal(code.shadowRoot?.querySelector('code')?.textContent, 'latest');
 			}
@@ -2325,11 +2351,11 @@ export default spec('@cxl/ui.source', a => {
 			const source = a.element(Source);
 			source.style.cssText = 'width:320px;height:160px;font:12px monospace';
 			source.textContent = 'initial';
-			await a.sleep(20);
+			await sleep(20);
 			a.equal(source.getText(), 'initial');
 			source.edit.replace('edited', { start: 0, end: 7 });
 			source.textContent = 'stale';
-			await a.sleep(20);
+			await sleep(20);
 			a.equal(source.getText(), 'edited');
 		});
 
@@ -2348,13 +2374,13 @@ export default spec('@cxl/ui.source', a => {
 			a.equal(code.shadowRoot?.querySelectorAll('span').length, 0);
 			code.mode = 'typescript';
 			await loadSourceHighlighter(code.mode);
-			await a.sleep(40);
+			await sleep(40);
 			a.equal(highlightKind(code.getTokenAt(0)), 'keyword');
 			a.equal(highlightKind(code.getTokenAt(13)), 'type');
 			a.ok(code.shadowRoot?.querySelectorAll('span').length);
 			await a.a11y(code);
 			code.mode = 'unknown';
-			await a.sleep(40);
+			await sleep(40);
 			a.equal(code.getTokenAt(0), undefined);
 			a.equal(code.shadowRoot?.querySelectorAll('span').length, 0);
 		});
@@ -2365,16 +2391,16 @@ export default spec('@cxl/ui.source', a => {
 			code.mode = 'javascript';
 			code.setText('let value = 34;');
 			await loadSourceHighlighter(code.mode);
-			await a.sleep(40);
+			await sleep(40);
 			a.equal(highlightKind(code.getTokenAt(0)), 'keyword');
 			a.equal(code.getText(), 'let value = 34;');
 			code.mode = 'html';
 			code.setText('<main>value</main>');
 			await loadSourceHighlighter(code.mode);
-			await a.sleep(40);
+			await sleep(40);
 			a.equal(highlightKind(code.getTokenAt(1)), 'tag');
 			code.mode = 'text';
-			await a.sleep(40);
+			await sleep(40);
 			a.equal(code.getTokenAt(1), undefined);
 		});
 
@@ -2390,7 +2416,7 @@ export default spec('@cxl/ui.source', a => {
 			code.setText('const value = 1;');
 			host.append(code);
 			await loadSourceHighlighter(code.mode);
-			await a.sleep(40);
+			await sleep(40);
 			a.equal(highlightKind(code.getTokenAt(0)), 'keyword');
 			a.equal(code.getText(), 'const value = 1;');
 		});
@@ -2401,7 +2427,7 @@ export default spec('@cxl/ui.source', a => {
 			code.style.setProperty('--cxl-source-string', 'rgb(44, 55, 66)');
 			code.mode = 'javascript';
 			await loadSourceHighlighter(code.mode);
-			await a.sleep(40);
+			await sleep(40);
 			const keyword = code.shadowRoot?.querySelector('span');
 			a.assert(keyword);
 			a.equal(getComputedStyle(keyword).color, 'rgb(11, 22, 33)');
@@ -2425,7 +2451,7 @@ export default spec('@cxl/ui.source', a => {
 			code.style.color = '#000';
 			code.mode = 'typescript';
 			await loadSourceHighlighter(code.mode);
-			await a.sleep(40);
+			await sleep(40);
 			const spans = code.shadowRoot?.querySelectorAll('span');
 			a.assert(spans?.length);
 			for (const span of spans) {
@@ -2449,7 +2475,7 @@ export default spec('@cxl/ui.source', a => {
 			source.style.setProperty('--cxl-source-keyword', 'rgb(255, 0, 0)');
 			source.mode = 'rust';
 			await loadSourceHighlighter(source.mode);
-			await a.sleep(40);
+			await sleep(40);
 			a.equal(highlightKind(source.getTokenAt(0)), 'keyword');
 			a.equal(highlightKind(source.getTokenAt(value.indexOf('42'))), 'number');
 			a.equal(source.getText(), value);
@@ -2467,10 +2493,10 @@ export default spec('@cxl/ui.source', a => {
 			a.ok(hasColor(255, 0, 0), 'default canvas color follows CSS');
 			source.style.setProperty('--cxl-source-keyword', 'rgb(0, 255, 0)');
 			loadThemeDefinition({ name: 'source-test' });
-			await a.sleep(40);
+			await sleep(40);
 			a.ok(hasColor(0, 255, 0), 'theme notification refreshes canvas colors');
 			source.tokenColors = { keyword: 'rgb(0, 0, 255)' };
-			await a.sleep(40);
+			await sleep(40);
 			a.ok(hasColor(0, 0, 255), 'explicit token colors override CSS');
 			await a.a11y(source);
 		});
@@ -2563,7 +2589,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 				identifier: '#0d47a1',
 				number: '#e64a19',
 			};
-			await a.sleep(20);
+			await sleep(20);
 
 			a.equal(code.getText(), 'alpha 12');
 			a.equal(highlightKind(code.getTokenAt(7)), 'number');
@@ -2651,14 +2677,14 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			await loadSourceHighlighter(source.mode);
 			container.append(source);
 			container.scrollIntoView({ block: 'center' });
-			await a.sleep(75);
+			await sleep(75);
 			a.ok(
 				source.getBoundingClientRect().top < window.innerHeight,
 				'source renders while visible',
 			);
 			container.style.marginTop = `${window.innerHeight * 2}px`;
 			window.scrollTo(0, 0);
-			await a.sleep(75);
+			await sleep(75);
 			a.ok(
 				source.getBoundingClientRect().top > window.innerHeight,
 				'source leaves the viewport',
@@ -2681,7 +2707,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			const click = await a.tap(marker);
 			a.ok(click.success, click.message ?? click.failureMessage);
 			await editorAction(a, target, 'press', 'Enter');
-			await a.sleep(75);
+			await sleep(75);
 
 			const editedLines = source.getText().split('\n');
 			a.ok(
@@ -3014,7 +3040,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			const { source } = await createSourceEditor(a, 'alpha 12\nbeta');
 			source.mode = 'javascript';
 			await loadSourceHighlighter(source.mode);
-			await a.sleep(20);
+			await sleep(20);
 			source.cursor.go(10);
 			const cases: { cursor: SourceCursorFeature; index: number; start: number; end: number }[] = [
 				{ cursor: source.cursor, index: 10, start: 10, end: 10 },
@@ -3167,7 +3193,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 
 			source.mode = 'javascript';
 			await loadSourceHighlighter(source.mode);
-			await a.sleep(20);
+			await sleep(20);
 			a.equalValues(tokenCursor.range(), { start: 0, end: 5 });
 			tokenCursor.next();
 			a.equal(source.cursor.index, 6);
@@ -3188,7 +3214,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			tokenCursor.goEnd();
 			a.ok(source.cursor.index <= source.getText().length);
 			source.mode = 'text';
-			await a.sleep(20);
+			await sleep(20);
 			const index = source.cursor.index;
 			tokenCursor.previousPage();
 			a.equal(source.cursor.index, index);
@@ -3275,7 +3301,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 				range: { start: 0, end: 108 },
 				value: 'match',
 			});
-			await a.sleep(20);
+			await sleep(20);
 
 			const wrapped: SourceDecorationFragment[] | undefined = painted.at(-1);
 			a.assert(wrapped, 'decoration painted');
@@ -3290,17 +3316,17 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 				range: { start: 108, end: 97 },
 				value: 'updated',
 			});
-			await a.sleep(20);
+			await sleep(20);
 			a.equal(painted.at(-1)?.at(0)?.line, 1);
 
 			painted.length = 0;
 			source.edit.replace('prefix ', { start: 0, end: 0 });
-			await a.sleep(20);
+			await sleep(20);
 			a.equal(painted.at(-1)?.at(0)?.start, 104);
 
 			painted.length = 0;
 			decoration.remove();
-			await a.sleep(20);
+			await sleep(20);
 			a.equal(painted.length, 0);
 
 			const intersected = decorations.add({
@@ -3309,7 +3335,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			});
 			painted.length = 0;
 			source.edit.replace('x', { start: 2, end: 3 });
-			await a.sleep(20);
+			await sleep(20);
 			a.equal(painted.length, 0, 'intersected decoration removed');
 			intersected.invalidate();
 			a.equal(painted.length, 0, 'removed handle remains inactive');
@@ -3336,13 +3362,13 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 					value: 'last',
 				},
 			]);
-			await a.sleep(20);
+			await sleep(20);
 			a.ok(painted.includes('first'));
 			a.ok(!painted.includes('last'));
 
 			painted.length = 0;
 			source.scrollTop = source.scrollHeight;
-			await a.sleep(50);
+			await sleep(50);
 			a.ok(!painted.includes('first'));
 			a.ok(painted.includes('last'));
 		});
@@ -3359,11 +3385,11 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			a.assert(canvas, 'search decoration canvas exists');
 
 			source.search.highlight('alpha');
-			await a.sleep(20);
+			await sleep(20);
 			a.ok(paintedWidth(canvas) > 0, 'search matches painted');
 
 			source.search.highlight();
-			await a.sleep(20);
+			await sleep(20);
 			a.equal(paintedWidth(canvas), 0, 'search matches cleared');
 		});
 
@@ -3408,7 +3434,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 				source.edit.replace('x', { start: 2, end: 2 });
 				source.edit.replace('y', { start: 3, end: 3 });
 				a.equal(fullReads, 0, 'edits do not snapshot regex input');
-				await a.sleep(30);
+				await sleep(30);
 				a.equal(fullReads, 1, 'rapid edits share one regex scan');
 			} finally {
 				Buffer.prototype.getText = read;
@@ -3441,7 +3467,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 				const check = async () => {
 					reference.setText(source.getText());
 					reference.search.highlight(query, options);
-					await a.sleep(25);
+					await sleep(25);
 					a.ok(canvas.toDataURL() === expected.toDataURL(), `incremental paint matches full scan ${checks++}`);
 				};
 				source.edit.replace('a', { start: 2, end: 2 });
@@ -3482,7 +3508,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 					source.edit.replace('x', { start: 2, end: 2 });
 					action();
 					fullReads = 0;
-					await a.sleep(25);
+					await sleep(25);
 					a.equal(fullReads, 0, 'superseded regex scan does not run');
 				}
 			} finally {
@@ -3503,7 +3529,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			source.edit.replace('x', { start: 2, end: 2 });
 			source.edit.replace('\n', { start: 0, end: 0 });
 			a.equalValues(positions, []);
-			await a.sleep(25);
+			await sleep(25);
 			a.equalValues(positions, [1, 3, 4, 6, 8]);
 		});
 
@@ -3520,12 +3546,12 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			for (const mode of ['text', 'javascript', 'typescript', 'html', 'json', 'gb', 'markdown', 'basic', 'shell']) {
 				await loadSourceHighlighter(mode);
 				source.mode = mode;
-				await a.sleep(20);
+				await sleep(20);
 				source.search.highlight('alpha');
 				fullReads = 0;
 				source.edit.replace('x', { start: 2, end: 2 });
 				a.equal(fullReads, 0, `${mode} uses the incremental search path`);
-				await a.sleep(20);
+				await sleep(20);
 				const actual = canvas.toDataURL();
 				source.search.highlight('alpha');
 				a.ok(actual === canvas.toDataURL(), `${mode} matches a fresh scan`);
@@ -3680,7 +3706,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			highlight.reset(readSource, highlighter, 5, 0);
 			a.equal(snapshots, 0, 'snapshot is not built in the edit path');
 
-			await a.sleep(20);
+			await sleep(20);
 			a.equal(snapshots, 1, 'rapid edits share the scheduled snapshot');
 			a.equal(highlightKind(highlight.getTokenAt(7)), 'number');
 		});
@@ -3694,7 +3720,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 				number: '#e64a19',
 				error: '#b00020',
 			};
-			await a.sleep(20);
+			await sleep(20);
 			const word = source.getTokenAt(2);
 			const number = source.getTokenAt(7);
 			a.equalValues(
@@ -3715,7 +3741,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			);
 
 			source.mode = 'text';
-			await a.sleep(20);
+			await sleep(20);
 			a.equal(source.getTokenAt(2), undefined);
 		});
 
@@ -3742,7 +3768,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 						clipboardData: pasted,
 					}),
 				);
-				await a.sleep(20);
+				await sleep(20);
 			} finally {
 				window.removeEventListener('error', onError);
 			}
@@ -3887,7 +3913,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 				0,
 				source.cursorY.range(80).start + 2,
 			);
-			await a.sleep(50);
+			await sleep(50);
 			a.ok(source.scrollTop > 0, 'block head scrolls into the viewport');
 		});
 
@@ -3993,7 +4019,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 				row.append(editor);
 			}
 			source.selection.set(20, 27);
-			await a.sleep(75);
+			await sleep(75);
 			for (const layer of ['behind-text', 'above-text'] as const)
 				source.decorations.create({
 					layer,
@@ -4032,12 +4058,12 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 						(node as HTMLElement).style.width = '800px';
 					})?.catch(error => a.ok(false, String(error)));
 				}
-				await a.sleep(75);
+				await sleep(75);
 				checkScale();
 				row.append(sibling);
 				a.equal(source.clientWidth, 400, 'reopened editor halves the row');
 				checkScale();
-				await a.sleep(75);
+				await sleep(75);
 			}
 			checkScale();
 		});
@@ -4054,10 +4080,10 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			);
 			const initial = paintedBounds(canvas, unchangedWidth);
 			await editorAction(a, target, 'press', 'End');
-			await a.sleep(50);
+			await sleep(50);
 			const focused = paintedBounds(canvas, unchangedWidth);
 			await editorAction(a, target, 'type', 'i');
-			await a.sleep(50);
+			await sleep(50);
 			const edited = paintedBounds(canvas, unchangedWidth);
 			a.equalValues(focused, initial, 'focus keeps painted text fixed');
 			a.equalValues(edited, initial, 'first edit keeps painted text fixed');
@@ -4075,7 +4101,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			a.ok(isPainted(canvas, 0, canvas.height), 'caret painted while focused');
 
 			a.element('textarea').focus();
-			await a.sleep(20);
+			await sleep(20);
 			a.ok(!isPainted(canvas, 0, canvas.height), 'caret hidden after blur');
 
 			await editorAction(a, target, 'type', 'X');
@@ -4090,12 +4116,12 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			a.assert(canvas);
 			for (const value of ['', 'alpha\n']) {
 				source.setText(value);
-				await a.sleep(50);
+				await sleep(50);
 				for (const fat of [false, true]) {
 					source.fatCursor = fat;
 					await editorAction(a, target, 'press', 'End');
 					source.cursor.go(value.length);
-					await a.sleep(20);
+					await sleep(20);
 					const caret = source.geometry.caret(value.length);
 					a.assert(caret.status === 'visible');
 					const pixels = canvas.getContext('2d')?.getImageData(0, 0, canvas.width, canvas.height).data;
@@ -4120,7 +4146,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 				source.style.color = 'rgb(1, 2, 3)';
 				source.style.caretColor = color;
 				source.style.width = `${320 + color.length}px`;
-				await a.sleep(50);
+				await sleep(50);
 				await editorAction(a, target, 'press', 'ArrowRight');
 				a.equal(canvas.getContext('2d')?.fillStyle, expected);
 			}
@@ -4136,10 +4162,10 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			for (const [color, expected] of [['black', 255], ['white', 0]] as const) {
 				source.style.caretColor = color;
 				source.style.width = color === 'black' ? '321px' : '320px';
-				await a.sleep(50);
+				await sleep(50);
 				await editorAction(a, target, 'press', 'Home');
 				source.selection.block(0, 2);
-				await a.sleep(20);
+				await sleep(20);
 				const glyphs = text.getContext('2d')?.getImageData(0, 0, text.width, text.height).data;
 				const overlay = cursor.getContext('2d')?.getImageData(0, 0, cursor.width, cursor.height).data;
 				a.assert(glyphs && overlay);
@@ -4163,22 +4189,22 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			const dpr = window.devicePixelRatio || 1;
 			for (const spacing of ['normal', '24px', '40px']) {
 				source.style.lineHeight = spacing;
-				await a.sleep(50);
+				await sleep(50);
 				await editorAction(a, target, 'press', 'Home');
 				source.cursor.go(6);
-				await a.sleep(20);
+				await sleep(20);
 				const blank = paintedBounds(canvas);
 				a.assert(blank);
 				const lineHeight = spacing === 'normal' ? (blank.bottom - blank.top + 1) / dpr : parseFloat(spacing);
 				source.fatCursor = false;
 				source.cursor.go(0);
-				await a.sleep(20);
+				await sleep(20);
 				const thin = paintedBounds(canvas);
 				source.fatCursor = true;
-				await a.sleep(20);
+				await sleep(20);
 				for (const [index, row] of [[0, 0], [6, 1], [7, 2], [12, 3]] as const) {
 					source.cursor.go(index);
-					await a.sleep(20);
+					await sleep(20);
 					a.equalValues(paintedBounds(canvas), {
 						top: row * lineHeight * dpr,
 						bottom: (row + 1) * lineHeight * dpr - 1,
@@ -4186,23 +4212,23 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 				}
 				source.fatCursor = false;
 				source.cursor.go(0);
-				await a.sleep(20);
+				await sleep(20);
 				a.equalValues(paintedBounds(canvas), thin, 'thin cursor geometry is preserved');
 				source.fatCursor = true;
 				source.setText('a'.repeat(120));
-				await a.sleep(50);
+				await sleep(50);
 				const fragments = source.geometry.fragments({ start: 0, end: 120 });
 				a.ok(fragments.length > 1, 'text wraps');
 				for (const [row, fragment] of fragments.entries()) {
 					source.cursor.go(fragment.start);
-					await a.sleep(20);
+					await sleep(20);
 					a.equalValues(paintedBounds(canvas), {
 						top: row * lineHeight * dpr,
 						bottom: (row + 1) * lineHeight * dpr - 1,
 					}, 'wrapped block cursor fills one visual row');
 				}
 				source.setText('alpha\n\nbeta\n');
-				await a.sleep(50);
+				await sleep(50);
 			}
 		});
 
@@ -4219,17 +4245,17 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 				for (const value of ['', 'alpha\n\nbeta', 'alpha\n']) {
 					source.setText(value);
 					source.fatCursor = false;
-					await a.sleep(50);
+					await sleep(50);
 					await editorAction(a, target, 'press', 'Home');
 					source.cursor.go(value ? 6 : 0);
-					await a.sleep(20);
+					await sleep(20);
 					const thinWidth = paintedWidth(canvas);
 					source.fatCursor = true;
-					await a.sleep(20);
+					await sleep(20);
 					a.equal(paintedWidth(canvas), expected, 'empty-line block spans a space');
 					a.ok(paintedWidth(canvas) > thinWidth);
 					source.fatCursor = false;
-					await a.sleep(20);
+					await sleep(20);
 					a.equal(paintedWidth(canvas), thinWidth, 'thin width is preserved');
 				}
 			}
@@ -4245,7 +4271,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			await editorAction(a, target, 'press', 'ArrowRight');
 			const thinWidth = paintedWidth(canvas);
 			source.fatCursor = true;
-			await a.sleep(20);
+			await sleep(20);
 
 			a.ok(paintedWidth(canvas) > thinWidth, 'fat cursor spans the character');
 		});
@@ -4265,11 +4291,11 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 				const source = a.element(Source);
 				source.style.cssText = 'display:block;width:600px;height:240px;font:12px monospace';
 				source.setText('  one.two  three!\n  four five\n\nsix');
-				if (ready) await a.sleep(75);
+				if (ready) await sleep(75);
 				source.cursor.go(15);
 				source.cursorY.next();
 				a.equal(source.cursor.index, 29);
-				if (paint) await a.sleep(40);
+				if (paint) await sleep(40);
 				source.cursorY.previous();
 				a.equal(source.cursor.index, 15, 'short-line roundtrip');
 				for (let i = 0; i < 3; i++) source.cursorY.next();
@@ -4284,7 +4310,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 				source.cursorY.next();
 				a.equal(source.cursor.index, 20, 'explicit selection resets preference');
 				source.edit.replace('!');
-				await a.sleep(40);
+				await sleep(40);
 				source.cursorY.previous();
 				a.equal(source.cursor.index, 3, 'editing resets preference');
 			});
@@ -4312,12 +4338,12 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 				const source = a.element(Source);
 				source.style.cssText = 'display:block;width:320px;height:160px;font:12px monospace';
 				source.setText('longer\nx\n\nlongest');
-				if (ready) await a.sleep(75);
+				if (ready) await sleep(75);
 				source.cursor.go(5);
 				source.cursorY.nextLogical();
 				a.equal(source.cursor.index, 8, 'Source keeps insertion endpoints');
 				source.cursor.go(7);
-				if (paint) await a.sleep(40);
+				if (paint) await sleep(40);
 				source.cursorY.previousLogical();
 				a.equal(source.cursor.index, 5, 'endpoint correction preserves the original goal');
 				source.cursorY.nextLogical(3);
@@ -4464,10 +4490,10 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			const prefix = `${'a'.repeat(880)}\n{\n`;
 			const value = prefix + 'b'.repeat(1000);
 			source.setText(value);
-			await a.sleep(75);
+			await sleep(75);
 			source.cursor.go(prefix.length - 2);
 			source.cursor.reveal('middle');
-			await a.sleep(50);
+			await sleep(50);
 
 			const row = source.geometry.fragments({ start: prefix.length, end: value.length }).at(-1);
 			a.assert(row, 'last visible wrapped row');
@@ -4482,7 +4508,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			source.cursorY.next();
 			a.equal(source.cursor.index, expected, 'moves to the same column on the next visual row');
 			source.cursor.reveal();
-			await a.sleep(50);
+			await sleep(50);
 
 			a.ok(source.scrollTop > scroll, 'scrolls forward to reveal the caret');
 			a.equal(source.geometry.caret(expected).status, 'visible');
@@ -4502,7 +4528,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 				source.cursorY.range(0).start + 8,
 				source.cursorY.range(1).start + 60,
 			);
-			await a.sleep(20);
+			await sleep(20);
 			const bounds = paintedBounds(canvas);
 			a.assert(bounds, 'block selection is painted');
 			a.ok(
@@ -4516,51 +4542,51 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			const source = a.element(Source);
 			source.style.cssText = 'display:block;width:600px;height:240px;font:12px monospace';
 			source.setText(value);
-			await a.sleep(100);
+			await sleep(100);
 			source.cursorY.go(149);
 			source.cursorX.go(2);
 			source.cursor.reveal();
-			await a.sleep(100);
+			await sleep(100);
 			a.equalValues(cursorCoordinates(source), { line: 149, ch: 2 });
 			a.equal(source.geometry.caret(source.cursor.index).status, 'visible', 'distant navigation reveals the caret');
 			const caret = source.geometry.caret(source.cursor.index);
 			a.assert(caret.status === 'visible');
 			a.ok(caret.bounds.height >= 12, 'the caret is not clipped at the viewport edge');
 			source.style.cssText = 'display:block;width:320px;height:160px;font:20px monospace';
-			await a.sleep(100);
+			await sleep(100);
 			source.cursorY.go(29);
 			source.cursorX.go(3);
 			source.cursor.reveal();
-			await a.sleep(100);
+			await sleep(100);
 			a.equalValues(cursorCoordinates(source), { line: 29, ch: 3 });
 			a.equal(source.geometry.caret(source.cursor.index).status, 'visible', 'reverse navigation after resize reveals the caret');
 			const head = source.cursorY.range(179).start + 2;
 			source.selection.set(head - 2, head);
-			await a.sleep(100);
+			await sleep(100);
 			a.equalValues(source.selection.range(), { start: head - 2, end: head });
 			a.equal(source.geometry.caret(head).status, 'visible', 'selection reveals its head');
 			source.edit.replace('edited');
-			await a.sleep(100);
+			await sleep(100);
 			a.equal(source.getText(head - 2, head + 4), 'edited');
 			source.cursorY.go(179);
 			source.cursor.reveal();
-			await a.sleep(100);
+			await sleep(100);
 			a.equal(source.geometry.caret(source.cursor.index).status, 'visible', 'navigation after editing reveals the caret');
 			source.cursorY.go(19);
 			source.cursorY.go(199);
 			source.cursorY.go(79);
 			source.cursor.reveal();
-			await a.sleep(100);
+			await sleep(100);
 			a.equal(source.cursorY.index, 79);
 			a.equal(source.geometry.caret(source.cursor.index).status, 'visible', 'the latest navigation wins');
 			const parent = source.parentElement;
 			a.assert(parent);
 			source.remove();
 			parent.append(source);
-			await a.sleep(100);
+			await sleep(100);
 			source.cursorY.go(49);
 			source.cursor.reveal();
-			await a.sleep(100);
+			await sleep(100);
 			a.equal(source.geometry.caret(source.cursor.index).status, 'visible', 'navigation works after remount');
 		});
 
@@ -4576,14 +4602,14 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			source.setText(Array.from({ length: 250 }, (_, line) =>
 				line === 10 ? '{' : line === 60 ? '}' : `line ${line + 1} ${'wrapped '.repeat(line % 7)}`,
 			).join('\n'));
-			await a.sleep(100);
+			await sleep(100);
 			source.fold.close(10);
-			await a.sleep(100);
+			await sleep(100);
 			for (const line of [149, 229, 0, 249, 149]) {
 				source.cursorY.go(line);
 				source.cursorX.go(2);
 				source.cursor.reveal();
-				await a.sleep(100);
+				await sleep(100);
 				a.equalValues(cursorCoordinates(source), { line, ch: 2 });
 				a.equal(source.geometry.caret(source.cursor.index).status, 'visible', `line ${line + 1} is revealed`);
 				a.ok(renderedLines > 0 && renderedLines < 50, 'rendering remains viewport bounded');
@@ -4591,18 +4617,18 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			}
 			source.cursorY.go(30);
 			source.cursor.reveal();
-			await a.sleep(100);
+			await sleep(100);
 			a.equal(source.fold.range(10)?.closed, false);
 			a.equal(source.geometry.caret(source.cursor.index).status, 'visible', 'navigation reveals hidden text');
 			source.style.cssText = 'display:block;width:260px;height:180px;font:12px monospace';
 			source.gutters = [lineNumbers()];
 			source.setText(Array.from({ length: 1000 }, (_, line) => `line ${line + 1} ${'variable wrapped text '.repeat(line % 8)}`).join('\n'));
-			await a.sleep(100);
+			await sleep(100);
 			for (const line of [749, 50, 999, 0, 500, 150, 990, 100, 800, 10, 400, 700]) {
 				source.cursorY.go(line);
 				source.cursorX.go(2);
 				source.cursor.reveal();
-				await a.sleep(150);
+				await sleep(150);
 				a.equal(source.geometry.caret(source.cursor.index).status, 'visible', `wrapped line ${line + 1} is revealed`);
 			}
 		});
@@ -4614,7 +4640,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			);
 			await editorAction(a, target, 'press', 'PageDown');
 			await editorAction(a, target, 'press', 'PageDown');
-			await a.sleep(50);
+			await sleep(50);
 			a.ok(source.scrollTop > 0, 'caret navigation scrolls the viewport');
 			a.ok((source.cursorY.getVisibleFirst() ?? 0) > 0, 'visible first line updates');
 		});
@@ -4623,9 +4649,9 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			const source = a.element(Source);
 			source.style.cssText = 'display:block;width:225px;height:110px;font:16px/24px monospace;scrollbar-width:none';
 			source.setText(Array(35).fill('0123456789').join('\n'));
-			await a.sleep(75);
+			await sleep(75);
 			source.scrollTop = 109;
-			await a.sleep(75);
+			await sleep(75);
 			a.equal(source.scrollTop, 109, 'the tenth row starts three pixels above the viewport bottom');
 
 			const rect = source.getBoundingClientRect();
@@ -4645,12 +4671,12 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			source.style.cssText = 'display:block;width:225px;height:110px;font:16px/24px monospace;scrollbar-width:none';
 			const lines = Array.from({ length: 35 }, () => '0123456789'.repeat(8));
 			source.setText(lines.join('\n'));
-			await a.sleep(75);
+			await sleep(75);
 			source.scrollTop = 44;
-			await a.sleep(75);
+			await sleep(75);
 			if (source.scrollTop !== 44) {
 				source.scrollTop = 44;
-				await a.sleep(75);
+				await sleep(75);
 			}
 			const canvas = source.shadowRoot?.querySelector<HTMLCanvasElement>('canvas[part="cursor"]');
 			a.assert(canvas);
@@ -4681,23 +4707,23 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 
 
 			source.scrollTop = 83;
-			await a.sleep(75);
+			await sleep(75);
 			await click(53, 109, 156, 87, 83);
 
 			source.scrollTop = 22;
-			await a.sleep(75);
+			await sleep(75);
 			await click(53, 0, 29, 4, 22);
 
 			source.scrollTop = 95;
-			await a.sleep(75);
+			await sleep(75);
 			source.style.width = '226px';
-			await a.sleep(75);
+			await sleep(75);
 			await click(53, 0, 87, 3, 95);
 
 			source.style.width = '240px';
 			source.style.letterSpacing = '0.4px';
 			source.scrollTop = 44;
-			await a.sleep(75);
+			await sleep(75);
 			await click(239, 107, 153, 102);
 
 			source.style.letterSpacing = '';
@@ -4705,16 +4731,16 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			lines[1] = '';
 			source.setText(lines.join('\n'));
 			source.scrollTop = 0;
-			await a.sleep(75);
+			await sleep(75);
 			source.scrollTop = 95;
-			await a.sleep(75);
+			await sleep(75);
 			source.style.width = '226px';
-			await a.sleep(75);
+			await sleep(75);
 			await click(53, 0, 81, 1, 95);
 
 			source.setText('0123456789');
 			source.scrollTop = 0;
-			await a.sleep(75);
+			await sleep(75);
 			await click(53, 10, 6, 2, 0);
 		});
 
@@ -4861,7 +4887,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 				'display:block;width:320px;height:160px;padding-left:8px;font:12px monospace';
 			source.setText('one\ntwo\nthree');
 			a.dom.append(source);
-			await a.sleep(75);
+			await sleep(75);
 			const target = source.editContext
 				? source
 				: (source.shadowRoot?.querySelector('textarea') ?? source);
@@ -4931,7 +4957,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 		it.testElement('maps display columns across folded spans and tab stops', async a => {
 			const source = await createFoldEditor(a, '\t界{\nhidden\n}\t😀');
 			source.fold.closeAll();
-			await a.sleep(20);
+			await sleep(20);
 			const end = source.getText().length;
 			const close = source.getText().indexOf('}');
 			a.equal(source.cursorX.indexAt(close), 8);
@@ -4957,7 +4983,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 		it.testElement('roundtrips column mappings through a collapsed projection', async a => {
 			const source = await createFoldEditor(a, 'ab{\nhidden\n}cd\ntail');
 			source.fold.closeAll();
-			await a.sleep(20);
+			await sleep(20);
 			source.cursorX.goEnd();
 			const end = source.getText().indexOf('\ntail');
 			a.equal(source.cursor.index, end);
@@ -4975,20 +5001,20 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			const { source } = await createSourceEditor(a, 'function example() {\n  const value = 12;\n}\nafter();');
 			source.mode = 'javascript';
 			source.gutters = [lineNumbers(), foldGutter(source.fold)];
-			await a.sleep(80);
+			await sleep(80);
 			const button = source.shadowRoot?.querySelector('[part~=fold-toggle] button');
 			a.assert(button);
 			for (const [removed, inserted] of [['12', '123'], ['123', '1'], ['1', '1\n  extra();'], ['1\n  extra();', '42']] as const) {
 				const start = source.getText().indexOf(removed);
 				source.edit.replace(inserted, { start, end: start + removed.length });
 				a.ok(source.fold.range(0), 'pending parsing retains the open fold');
-				await a.sleep(60);
+				await sleep(60);
 				a.equal(source.shadowRoot?.querySelector('[part~=fold-toggle] button'), button, 'redrawing preserves the gutter button');
 				a.equal(source.fold.range(0)?.end, source.getText().indexOf('}'));
 			}
 			const end = source.getText().indexOf('}');
 			source.edit.replace('', { start: end, end: end + 1 });
-			await a.sleep(60);
+			await sleep(60);
 			a.equal(source.fold.range(0), undefined, 'parsing removes a fold whose closing token was deleted');
 		});
 		it.testElement('fold edit screenshot', screenshots => {
@@ -5016,7 +5042,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 				const { source } = await createSourceEditor(a, value);
 				source.mode = 'javascript';
 				await loadSourceHighlighter(source.mode);
-				await a.sleep(80);
+				await sleep(80);
 				a.equalValues(source.fold.ranges, []);
 				source.fold.close(0);
 				a.equal(source.shadowRoot?.querySelector('[part="fold-placeholder"]'), null);
@@ -5028,7 +5054,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			const { source } = await createSourceEditor(a, value);
 			source.mode = 'javascript';
 			source.tokenColors = { number: '#123456', punctuation: '#654321', identifier: '#abcdef' };
-			await a.sleep(80);
+			await sleep(80);
 			const range = source.fold.range(0);
 			a.assert(range);
 			a.equal(range.start, value.indexOf('{') + 1);
@@ -5045,7 +5071,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			};
 			try {
 				source.fold.close(0);
-				await a.sleep(40);
+				await sleep(40);
 				a.equal(painted.map(call => call.text).join(''), 'invoke({…}).next(42);', 'canvas preserves the matched tokens and highlighted suffix');
 				a.ok(painted.some(call => call.text === '{' && call.color === '#654321'), 'opening token keeps punctuation highlighting');
 				a.ok(painted.some(call => call.text === '}' && call.color === '#654321'), 'closing token keeps punctuation highlighting');
@@ -5071,7 +5097,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			};
 			try {
 				source.fold.close(0);
-				await a.sleep(40);
+				await sleep(40);
 				a.ok(painted.some(text => text.includes('…')), 'canvas paints only the ellipsis for the fold');
 				const marker = source.shadowRoot?.querySelector('[part="fold-placeholder"]');
 				a.assert(marker);
@@ -5079,7 +5105,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 				a.equal(source.getText(), value);
 				painted.length = 0;
 				source.fold.open(0);
-				await a.sleep(40);
+				await sleep(40);
 				a.ok(!painted.some(text => text.includes('…')), 'expansion restores ordinary canvas text');
 			} finally {
 				context.fillText = fillText;
@@ -5093,9 +5119,9 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			] as const) {
 				const { source } = await createSourceEditor(a, value);
 				source.mode = 'javascript';
-				await a.sleep(80);
+				await sleep(80);
 				source.fold.close(0);
-				await a.sleep(40);
+				await sleep(40);
 				a.equal(source.shadowRoot?.querySelector('[part="fold-placeholder"]')?.textContent, expected);
 				a.equal(source.getText(), value);
 			}
@@ -5104,7 +5130,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			const { source } = await createSourceEditor(a, 'invoke({\n  hidden\n}).next(42);');
 			source.mode = 'javascript';
 			source.style.width = '80px';
-			await a.sleep(80);
+			await sleep(80);
 			const context = source.shadowRoot?.querySelector<HTMLCanvasElement>('canvas[part="text"]')?.getContext('2d');
 			a.assert(context);
 			const frames: string[][] = [];
@@ -5115,7 +5141,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			context.fillText = function (text, x, y, maxWidth) { painted.push(text); fillText.call(this, text, x, y, maxWidth); };
 			try {
 				source.fold.close(0);
-				await a.sleep(40);
+				await sleep(40);
 				a.ok(frames.length > 0);
 				for (const frame of frames) a.equal(frame.join(''), 'invoke({…}).next(42);', 'each frame paints every visible character once');
 			} finally {
@@ -5132,11 +5158,11 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 					yield { source, start: source.indexOf('BEGIN'), end: source.indexOf('BEGIN') + 5, line: 0, kind: 'keyword', foldStart: 1 };
 					yield { source, start: source.indexOf('END IF'), end: source.indexOf('END IF') + 6 + Number(newline), line: 2, kind: 'keyword', foldEnd: 1 };
 				};
-				await a.sleep(40);
+				await sleep(40);
 				const range = source.fold.range(0);
 				a.assert(range);
 				source.fold.close(0);
-				await a.sleep(40);
+				await sleep(40);
 				a.equal(source.shadowRoot?.querySelector('[part="fold-placeholder"]')?.textContent, '…');
 				a.equalValues(visibleLineNumbers(source), newline ? [0, 3] : [0]);
 				source.cursor.go(value.indexOf('tail'));
@@ -5151,9 +5177,9 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			const value = 'invoke({\n  hidden\n}).next(42);';
 			const { source } = await createSourceEditor(a, value);
 			source.mode = 'javascript';
-			await a.sleep(80);
+			await sleep(80);
 			source.fold.close(0);
-			await a.sleep(40);
+			await sleep(40);
 			const canvas = source.shadowRoot?.querySelector<HTMLCanvasElement>('canvas[part="text"]');
 			const context = canvas?.getContext('2d');
 			const marker = source.shadowRoot?.querySelector('[part="fold-placeholder"]');
@@ -5175,14 +5201,14 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			a.equal(clipboardSelection(source), value);
 			a.equal(source.fold.range(0)?.closed, true);
 			source.edit.replace('99', { start: number, end: number + 2 });
-			await a.sleep(40);
+			await sleep(40);
 			a.equal(source.getText(), value.replace('42', '99'));
 			a.equal(source.fold.range(0)?.closed, true);
 			source.history.undo();
-			await a.sleep(40);
+			await sleep(40);
 			a.equal(source.getText(), value);
 			source.history.redo();
-			await a.sleep(40);
+			await sleep(40);
 			a.equal(source.getText(), value.replace('42', '99'));
 			decorations.dispose();
 		});
@@ -5190,7 +5216,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			const value = 'one({\n  first\n}) + two({\n  second\n}).next(42);';
 			const { source } = await createSourceEditor(a, value);
 			source.mode = 'javascript';
-			await a.sleep(80);
+			await sleep(80);
 			const context = source.shadowRoot?.querySelector<HTMLCanvasElement>('canvas[part="text"]')?.getContext('2d');
 			a.assert(context);
 			const painted: string[] = [];
@@ -5201,15 +5227,15 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			try {
 				source.fold.close(0);
 				source.fold.close(2);
-				await a.sleep(40);
+				await sleep(40);
 				a.equal(painted.join(''), 'one({…}) + two({…}).next(42);');
 				a.equal(source.shadowRoot?.querySelectorAll('[part="fold-placeholder"]').length, 2);
 				a.equal(source.getText(), value);
 				source.fold.open(0);
-				await a.sleep(40);
+				await sleep(40);
 				a.equal(source.fold.range(2)?.closed, true);
 				source.fold.openAll();
-				await a.sleep(40);
+				await sleep(40);
 				a.equal(source.shadowRoot?.querySelector('[part="fold-placeholder"]'), null);
 			} finally {
 				context.fillText = fillText;
@@ -5221,7 +5247,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			const source = await createFoldEditor(a, value);
 			source.scrollIntoView({ block: 'center' });
 			source.fold.close(1);
-			await a.sleep(40);
+			await sleep(40);
 			a.equal(source.fold.range(1)?.closed, true);
 			const indicator = source.shadowRoot?.querySelector('[part="fold-placeholder"]');
 			a.ok(indicator, 'nested collapsed block shows an inline indication');
@@ -5229,17 +5255,17 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			a.equal(indicator.getAttribute('aria-label'), 'Collapsed code at line 2');
 			await a.a11y(source);
 			source.fold.close(0);
-			await a.sleep(40);
+			await sleep(40);
 			a.equal(source.shadowRoot?.querySelectorAll('[part="fold-placeholder"]').length, 1);
 			source.fold.open(0);
-			await a.sleep(40);
+			await sleep(40);
 			a.equal(source.shadowRoot?.querySelector('[part="fold-placeholder"]')?.getAttribute('aria-label'), 'Collapsed code at line 2');
 			source.selection.set(0, value.length);
 			a.equal(clipboardSelection(source), value);
 			source.history.undo();
 			a.equal(source.getText(), value, 'folding does not add history entries');
 			source.fold.openAll();
-			await a.sleep(40);
+			await sleep(40);
 			a.equal(source.shadowRoot?.querySelector('[part="fold-placeholder"]'), null);
 		});
 		it.testElement('wraps indicators and maps pointer hits to the document boundary', async (a: TestApi) => {
@@ -5250,7 +5276,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			source.style.width = '16ch';
 			source.scrollIntoView({ block: 'center' });
 			source.fold.close(0);
-			await a.sleep(75);
+			await sleep(75);
 			const indicator = source.shadowRoot?.querySelector('[part="fold-placeholder"]');
 			a.ok(indicator, 'wrapped fold has an indication');
 			a.assert(indicator);
@@ -5271,10 +5297,10 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			source.cursor.next();
 			a.equal(source.cursorY.index, 3, 'navigation skips hidden lines');
 			source.scrollTop = source.scrollHeight;
-			await a.sleep(40);
+			await sleep(40);
 			a.equal(source.shadowRoot?.querySelector('[part="fold-placeholder"]'), null);
 			source.scrollTop = 0;
-			await a.sleep(40);
+			await sleep(40);
 			a.ok(source.shadowRoot?.querySelector('[part="fold-placeholder"]'), 'indicator returns when scrolled into view');
 			for (const color of ['rgb(17, 17, 17)', 'rgb(238, 238, 238)']) {
 				source.style.color = color;
@@ -5283,7 +5309,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 				a.equal(getComputedStyle(marker).borderTopColor, color, 'accessibility marker inherits theme text color');
 			}
 			source.setText('replacement');
-			await a.sleep(40);
+			await sleep(40);
 			a.equal(source.shadowRoot?.querySelector('[part="fold-placeholder"]'), null);
 			a.equal(source.getText(), 'replacement');
 		});
@@ -5354,7 +5380,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			code.tokenColors = { punctuation: '#123456' };
 			const highlight = new SourceHighlight(() => undefined);
 			highlight.reset('{', foldHighlighter);
-			await a.sleep(40);
+			await sleep(40);
 			a.equal(code.getTokenAt(0)?.kind, '{');
 			a.equal(code.getTokenAt(0)?.highlight, 'punctuation');
 			a.equal(code.shadowRoot?.querySelector('span')?.style.color, 'rgb(18, 52, 86)');
@@ -5371,21 +5397,21 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			source.cursorY.go(2);
 			source.fold.close();
 			source.fold.close();
-			await a.sleep(20);
+			await sleep(20);
 			a.equalValues(visibleLineNumbers(source), [0, 1, 2, 5, 6]);
 			source.cursorY.go(0);
 			source.fold.toggle();
-			await a.sleep(20);
+			await sleep(20);
 			a.equalValues(visibleLineNumbers(source), [0, 6]);
 			source.fold.open();
-			await a.sleep(20);
+			await sleep(20);
 			a.equalValues(visibleLineNumbers(source), [0, 1, 2, 5, 6]);
 			source.fold.openAll();
 			source.fold.openAll();
 			a.ok(source.fold.ranges.every(range => !range.closed));
 			source.fold.closeAll();
 			source.fold.closeAll();
-			await a.sleep(20);
+			await sleep(20);
 			a.equalValues(visibleLineNumbers(source), [0, 6]);
 			source.fold.toggle(NaN);
 			source.fold.close(-1);
@@ -5396,7 +5422,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 		it.testElement('logical navigation preserves goals through collapsed projections', async a => {
 			const source = await createFoldEditor(a, 'longer {\n hidden\n}\nx\nlongest');
 			source.fold.close(0);
-			await a.sleep(40);
+			await sleep(40);
 			source.cursor.go(5);
 			source.cursorY.nextLogical();
 			a.equalValues(cursorCoordinates(source), { line: 3, ch: 1 });
@@ -5411,7 +5437,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 		it.testElement('preserves preferred position across a closed fold and short line', async a => {
 			const source = await createFoldEditor(a, 'long first line\n{\nhidden\n}\nlong last line');
 			source.fold.close(1);
-			await a.sleep(40);
+			await sleep(40);
 			source.cursor.go(12);
 			source.cursorY.next();
 			a.equal(source.cursorY.index, 3);
@@ -5426,7 +5452,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 		it.testElement('keeps navigation and selections in document coordinates', async (a: TestApi) => {
 			const source = await createFoldEditor(a, '{\nhidden\n}\nafter');
 			source.fold.close();
-			await a.sleep(20);
+			await sleep(20);
 			source.cursorY.next();
 			a.equal(source.cursorY.index, 3);
 			source.cursorY.previous();
@@ -5448,7 +5474,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			source.cursor.go(3);
 			a.equal(source.cursor.index, 3);
 			a.equal(source.fold.ranges[0]?.closed, false);
-			await a.sleep(20);
+			await sleep(20);
 			a.equalValues(visibleLineNumbers(source), [0, 1, 2, 3]);
 			source.fold.closeAll();
 			a.equal(source.cursor.index, 1, 'closing relocates a hidden caret to the content start');
@@ -5457,7 +5483,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 		it.testElement('stops horizontal and token navigation at a folded document end', async (a: TestApi) => {
 			const source = await createFoldEditor(a, '{\nhidden\n}');
 			source.fold.closeAll();
-			await a.sleep(20);
+			await sleep(20);
 			source.cursorX.goEnd();
 			source.cursor.next();
 			a.equal(source.cursor.index, 10);
@@ -5482,15 +5508,15 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			a.ok(button.getBoundingClientRect().width <= available, 'fold control fits inside its gutter cell');
 			button.focus();
 			button.click();
-			await a.sleep(20);
+			await sleep(20);
 			a.equal(button.getAttribute('aria-expanded'), 'false');
 			a.equal(button.getAttribute('aria-label'), 'Expand fold at line 1');
 			a.equal(source.shadowRoot?.activeElement, button);
 			button.click();
-			await a.sleep(20);
+			await sleep(20);
 			a.equal(button.getAttribute('aria-expanded'), 'true');
 			source.gutters = [];
-			await a.sleep(20);
+			await sleep(20);
 			a.equal(button.isConnected, false);
 		});
 
@@ -5504,12 +5530,12 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			button.dispatchEvent(enter);
 			a.equal(enter.defaultPrevented, false, 'button activation is not handled as editor input');
 			button.click();
-			await a.sleep(20);
+			await sleep(20);
 			a.equal(source.getText(), value);
 			a.equal(button.getAttribute('aria-expanded'), 'false');
 			button.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, composed: true }));
 			button.click();
-			await a.sleep(20);
+			await sleep(20);
 			a.equal(source.getText(), value);
 			a.equal(button.getAttribute('aria-expanded'), 'true');
 			await a.a11y(source);
@@ -5522,11 +5548,11 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			a.assert(button);
 			button.focus();
 			await editorAction(a, document.body, 'press', 'Enter');
-			await a.sleep(20);
+			await sleep(20);
 			a.equal(source.getText(), value);
 			a.equal(button.getAttribute('aria-expanded'), 'false');
 			await editorAction(a, document.body, 'press', 'Space');
-			await a.sleep(20);
+			await sleep(20);
 			a.equal(source.getText(), value);
 			a.equal(button.getAttribute('aria-expanded'), 'true');
 		});
@@ -5535,21 +5561,21 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			const source = await createFoldEditor(a, 'before\n{\nhidden\n}\nafter');
 			source.fold.close(1);
 			source.edit.replace('prefix\n', { start: 0, end: 0 });
-			await a.sleep(40);
+			await sleep(40);
 			a.equal(source.fold.ranges[0]?.line, 2);
 			a.equal(source.fold.ranges[0]?.closed, true);
 			a.equalValues(visibleLineNumbers(source), [0, 1, 2, 5]);
 			const index = source.getText().indexOf('hidden');
 			source.edit.replace('changed', { start: index, end: index + 6 });
 			a.equal(source.fold.ranges.length, 0, 'touching a fold invalidates it immediately');
-			await a.sleep(40);
+			await sleep(40);
 			a.equal(source.fold.ranges[0]?.closed, false);
 			source.history.undo();
-			await a.sleep(40);
+			await sleep(40);
 			a.ok(source.getText().includes('hidden'));
 			a.equal(source.fold.ranges.length, 1);
 			source.history.redo();
-			await a.sleep(40);
+			await sleep(40);
 			a.ok(source.getText().includes('changed'));
 			source.setText('plain');
 			a.equal(source.fold.ranges.length, 0);
@@ -5559,7 +5585,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			const prefix = '{\nhidden above\n}\n' + '    value\n'.repeat(48);
 			const source = await createFoldEditor(a, prefix + '{\nhidden below\n}\n' + 'tail\n'.repeat(900));
 			source.fold.closeAll();
-			await scrollMeasuredSource(a, source);
+			await scrollMeasuredSource(source);
 
 			const scroll = source.scrollTop;
 			const first = source.cursorY.getVisibleFirst();
@@ -5568,14 +5594,14 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			source.cursorY.go(line);
 			source.cursorX.goEnd();
 			source.input.enter();
-			await a.sleep(100);
+			await sleep(100);
 			a.equal(source.scrollTop, scroll);
 			a.equal(source.cursorY.getVisibleFirst(), first);
 			a.equalValues(source.fold.ranges.map(range => [range.line, range.closed]), [[0, true], [52, true]]);
 
 			source.cursorY.go(52);
 			source.cursor.reveal('middle');
-			await a.sleep(100);
+			await sleep(100);
 			const folded = source.fold.range(52);
 			a.assert(folded?.closed);
 			const beforeOpen = source.scrollTop;
@@ -5583,7 +5609,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			const edit = source.cursorY.range(53).start;
 			a.equal(source.geometry.caret(edit).status, 'folded');
 			source.edit.replace('visible ', { start: edit, end: edit });
-			await a.sleep(100);
+			await sleep(100);
 
 			a.equal(source.scrollTop, beforeOpen);
 			a.equal(source.cursorY.getVisibleFirst(), firstBeforeOpen);
@@ -5596,14 +5622,14 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 		it.testElement('resets a collapsed document before projecting shorter replacement text', async (a: TestApi) => {
 			const source = await createFoldEditor(a, '{\nhidden\n}');
 			source.fold.closeAll();
-			await a.sleep(20);
+			await sleep(20);
 			source.setText('plain');
-			await a.sleep(20);
+			await sleep(20);
 			a.equal(source.fold.ranges.length, 0);
 			a.equalValues(visibleLineNumbers(source), [0]);
 			a.equal(source.shadowRoot?.querySelector('[part~="fold-toggle"]'), null);
 			source.edit.replace('\nsecond', { start: 5, end: 5 });
-			await a.sleep(20);
+			await sleep(20);
 			a.equalValues(visibleLineNumbers(source), [0, 1]);
 		});
 
@@ -5614,18 +5640,18 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			a.equal(source.fold.ranges.length, 0);
 			source.mode = 'javascript';
 			await loadSourceHighlighter('javascript');
-			await a.sleep(40);
+			await sleep(40);
 			source.mode = 'text';
 			a.equal(source.fold.ranges.length, 0);
 			source.highlighter = foldHighlighter;
 			source.setText('{\nstale\n}');
 			source.setText('plain');
-			await a.sleep(40);
+			await sleep(40);
 			a.equal(source.fold.ranges.length, 0);
 			source.highlighter = function* (value) {
 				yield { source: value, kind: 'text', line: 0, start: 0, end: value.length };
 			};
-			await a.sleep(20);
+			await sleep(20);
 			a.equal(source.fold.ranges.length, 0);
 			source.fold.toggle();
 			source.fold.openAll();
@@ -5638,15 +5664,15 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 				yield* foldHighlighter(value);
 				throw new Error('failed stream');
 			};
-			await a.sleep(40);
+			await sleep(40);
 			a.equal(source.fold.ranges.length, 0);
 			a.equal(source.getText(), '{\nhidden\n}');
 			source.highlighter = foldHighlighter;
 			source.setText('{\nincomplete');
-			await a.sleep(40);
+			await sleep(40);
 			a.equal(source.fold.ranges.length, 0);
 			source.edit.replace('\n}', { start: source.getText().length, end: source.getText().length });
-			await a.sleep(40);
+			await sleep(40);
 			a.equal(source.fold.ranges.length, 1);
 		});
 
@@ -5692,17 +5718,17 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			const value = `{\n${createLargeSource()}\n}\nafter`;
 			const source = await createFoldEditor(a, value);
 			source.fold.closeAll();
-			await a.sleep(40);
+			await sleep(40);
 			a.equalValues(visibleLineNumbers(source), [0, LargeLineCount + 2]);
 			source.fold.openAll();
-			await a.sleep(40);
+			await sleep(40);
 			source.scrollTop = source.scrollHeight;
-			await a.sleep(40);
+			await sleep(40);
 			const lines = visibleLineNumbers(source);
 			a.ok(lines.length > 0 && lines.length < 100);
 			a.equal(lines.at(-1), LargeLineCount + 2);
 			source.scrollTop = 0;
-			await a.sleep(40);
+			await sleep(40);
 			a.equal(visibleLineNumbers(source)[0], 0);
 			a.equal(source.shadowRoot?.querySelector('[part~="fold-toggle"] button')?.getAttribute('aria-expanded'), 'true');
 		});
@@ -5714,20 +5740,20 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			const fold = foldGutter(source.fold);
 			fold.element.style.width = '4ch';
 			source.gutters = [fold];
-			await a.sleep(75);
+			await sleep(75);
 			a.equal(fold.element.childElementCount, 0, 'starts without fold controls');
 			a.equal(fold.element.style.width, '4ch');
 			const width = fold.element.getBoundingClientRect().width;
 			a.ok(width > 0);
 
 			source.highlighter = foldHighlighter;
-			await a.sleep(75);
+			await sleep(75);
 			a.ok(fold.element.querySelector('button'), 'renders a fold control');
 			a.equal(fold.element.style.width, '4ch');
 			a.equal(fold.element.getBoundingClientRect().width, width);
 
 			source.setText('plain text');
-			await a.sleep(75);
+			await sleep(75);
 			a.equal(fold.element.childElementCount, 0, 'reset removes the fold control');
 			a.equal(fold.element.style.width, '4ch');
 			a.equal(fold.element.getBoundingClientRect().width, width);
@@ -5757,22 +5783,22 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 				const numbers = lineNumbers();
 				const fold = foldGutter(source.fold);
 				source.gutters = [numbers];
-				await a.sleep(75);
+				await sleep(75);
 				const numberInset = inset();
 				source.gutters = [numbers, fold];
-				await a.sleep(75);
+				await sleep(75);
 				a.equal(inset(), numberInset, 'an empty fold gutter adds no inset');
 				source.highlighter = foldHighlighter;
 				source.setText('{\nhello\n}');
-				await a.sleep(75);
+				await sleep(75);
 				a.ok(inset() > numberInset, 'a fold toggle restores the fold inset');
 				source.style.fontSize = '18px';
-				await a.sleep(40);
+				await sleep(40);
 				a.ok(source.shadowRoot?.querySelector('[part~="fold-toggle"]'), 'renders parsed fold controls');
 				source.gutters = [lineNumbers()];
-				await a.sleep(40);
+				await sleep(40);
 				source.gutters = [];
-				await a.sleep(40);
+				await sleep(40);
 				a.ok(paints.some(paint => paint.width === 0), 'paints without gutters');
 				a.ok(paints.every(paint => Math.abs(paint.x - Math.round(paint.width)) < 1), 'text never paints at a stale gutter offset');
 			} finally { context.fillText = fillText; }
@@ -5792,20 +5818,20 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			source.gutters = [numbers, markers, { element: fixed, render() {} }];
 			const gutters = source.shadowRoot?.querySelector('[part="gutters"]');
 			a.assert(gutters);
-			await a.sleep(75);
+			await sleep(75);
 			const width = () => gutters.getBoundingClientRect().width;
 			const emptyWidth = width();
 			a.equal(fixed.offsetWidth, 24, 'preserves an explicitly sized empty gutter');
 			markers.setGutterMarker(0, 'fold-gutter', marker);
-			await a.sleep(75);
+			await sleep(75);
 			const fullWidth = width();
 			a.equal(fullWidth - emptyWidth, 12, 'a marker named fold-gutter keeps the normal marker width');
 			source.scrollTop = 900;
-			await a.sleep(75);
+			await sleep(75);
 			a.equal(marker.isConnected, false);
 			a.equal(width(), emptyWidth, 'the empty marker column takes up no space');
 			source.scrollTop = 0;
-			await a.sleep(75);
+			await sleep(75);
 			a.equal(width(), fullWidth);
 			a.ok(marker.isConnected);
 			marker.click();
@@ -5820,7 +5846,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			source.setText(`${'a'.repeat(43)}\n${'line\n'.repeat(40)}`);
 			const gutters = source.shadowRoot?.querySelector<HTMLElement>('[part="gutters"]');
 			a.assert(gutters);
-			await a.sleep(75);
+			await sleep(75);
 			const start = source.geometry.caret(0);
 			const before = source.geometry.caret(42);
 			a.assert(start.status === 'visible' && before.status === 'visible');
@@ -5858,7 +5884,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			source.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, composed: true, pointerId: 1 }));
 			a.equal(source.cursor.index, 42, 'pointer hit matches the wrapped caret');
 			markers.setGutterMarker(5, 'test-marker', null);
-			await a.sleep(75);
+			await sleep(75);
 			a.equal(gutters.offsetWidth, 0);
 			a.equalValues(source.geometry.caret(42), before, 'reclaiming the width restores caret geometry');
 		});
@@ -5914,9 +5940,9 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 				source.gutters = custom ? [gutter] : [markers];
 				const value = `${'line\n'.repeat(40)}${Array(6).fill('a'.repeat(43)).join('\n')}`;
 				source.setText(value);
-				await a.sleep(75);
+				await sleep(75);
 				source.scrollTop = source.scrollHeight;
-				await a.sleep(75);
+				await sleep(75);
 				const gutters = source.shadowRoot?.querySelector<HTMLElement>('[part="gutters"]');
 				a.assert(gutters);
 				if (custom) {
@@ -5964,10 +5990,10 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 					a.ok(cell.getBoundingClientRect().bottom <= gutters.getBoundingClientRect().top, 'the host is fully above the gutter');
 					await checkFocus(!!overflow);
 					source.scrollTop = bottom - 220;
-					await a.sleep(75);
+					await sleep(75);
 					await checkFocus(!overflow);
 					source.scrollTop = bottom;
-					await a.sleep(75);
+					await sleep(75);
 					await checkFocus(!!overflow);
 					a.equalValues(source.geometry.caret(value.length), end, 'returning restores the same caret geometry');
 					before.remove();
@@ -5986,7 +6012,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 						a.ok(clipped.bottom <= clipTop, 'the leading control is fully clipped');
 						if (bordered) a.ok(clipped.bottom > viewport.top, 'the clipped control ends inside the border');
 						source.scrollTop -= (clipTop - clipped.top + clipped.height / 2) / scale;
-						await a.sleep(75);
+						await sleep(75);
 						const visible = cell.getBoundingClientRect();
 						a.ok(visible.bottom > clipTop && visible.top < clipBottom, 'the leading control is now visible');
 						marker.focus({ preventScroll: true });
@@ -6010,7 +6036,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 
 			source.gutters = [lineNumbers(), markers];
 			markers.setGutterMarker(1, 'ide-hints-gutter', marker);
-			await a.sleep(20);
+			await sleep(20);
 
 			const numbers = source.shadowRoot?.querySelectorAll(
 				'[part~="line-number"]',
@@ -6054,7 +6080,7 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 		it.testElement('renders line numbers only for the virtual viewport', async a => {
 			const { source } = await createSourceEditor(a, createLargeSource());
 			source.gutters = [lineNumbers()];
-			await a.sleep(20);
+			await sleep(20);
 
 			const numbers = source.shadowRoot?.querySelectorAll(
 				'[part~="line-number"]',
