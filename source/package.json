@@ -6,7 +6,7 @@
 	"browser": "./index.bundle.js",
 	"type": "module",
 	"peerDependencies": {
-		"@cxl/ui": "^6.0.0-beta"
+		"@cxl/ui": "^6.2.0"
 	},
 	"scripts": {
 		"build": "node build.mjs",
