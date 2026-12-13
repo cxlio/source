@@ -106,7 +106,6 @@ export function textCanvas(host: HTMLElement) {
 		y: number,
 		height: number,
 		chars: Character[],
-		hasTabs: boolean,
 		lineIndex: number,
 	): SubLine {
 		const text = lineRange.toString();
@@ -122,7 +121,7 @@ export function textCanvas(host: HTMLElement) {
 			y,
 			height,
 			chars,
-			hasTabs,
+			hasTabs: text.includes('\t'),
 			endIndex: lineRange.endOffset - 1,
 			startIndex: lineRange.startOffset,
 			lineIndex,
@@ -216,7 +215,6 @@ export function textCanvas(host: HTMLElement) {
 		let lineY = -1;
 		let lineTop = -1;
 		let lineHeight = 0;
-		let hasTabs = false;
 		let rect;
 		let i = start;
 		const chars: Character[] = [];
@@ -235,8 +233,6 @@ export function textCanvas(host: HTMLElement) {
 				lineY = lineTop - measureRect.y;
 			} else if (rect.y !== lineTop) break;
 
-			if (charRange.toString() === '\t') hasTabs = true;
-
 			chars.push({
 				y: lineY,
 				x,
@@ -247,7 +243,7 @@ export function textCanvas(host: HTMLElement) {
 		} while (++i < end);
 
 		lineRange.setEnd(textN, i);
-		return createLine(lineY, lineHeight, chars, hasTabs, lineIndex);
+		return createLine(lineY, lineHeight, chars, lineIndex);
 	}
 
 	function getVisibleSubLines(sourceLine: SourceLine, offsetY: number) {
@@ -362,21 +358,20 @@ export function textCanvas(host: HTMLElement) {
 
 	function commitLine(sourceLine: SourceLine, line: SubLine, y: number) {
 		const baseline = y + line.y + line.baseline;
-		if (line.hasTabs) {
-			let token = 0;
-			for (const [i, c] of line.chars.entries()) {
-				const index = line.startIndex + i;
-				let span = sourceLine.tokens.at(token);
-				while (span && index >= span.end)
-					span = sourceLine.tokens.at(++token);
-				paint(
-					line.text.charAt(i),
-					c.x,
-					y + c.y + line.baseline,
-					span && index >= span.start ? span.kind : undefined,
-				);
+
+		function paintSpan(start: number, end: number, kind?: string) {
+			const text = sourceLine.text.slice(start, end);
+			let offset = 0;
+			if (line.hasTabs) {
+				let tab;
+				while ((tab = text.indexOf('\t', offset)) !== -1) {
+					if (tab > offset)
+						paint(text.slice(offset, tab), getCharacterX(line, start + offset), baseline, kind);
+					offset = tab + 1;
+				}
 			}
-			return;
+			if (offset < text.length)
+				paint(text.slice(offset), getCharacterX(line, start + offset), baseline, kind);
 		}
 
 		let start = line.startIndex;
@@ -385,27 +380,12 @@ export function textCanvas(host: HTMLElement) {
 			if (token.end <= start) continue;
 			if (token.start >= end) break;
 			const tokenStart = Math.max(start, token.start);
-			if (tokenStart > start)
-				paint(
-					sourceLine.text.slice(start, tokenStart),
-					getCharacterX(line, start),
-					baseline,
-				);
+			if (tokenStart > start) paintSpan(start, tokenStart);
 			const tokenEnd = Math.min(end, token.end);
-			paint(
-				sourceLine.text.slice(tokenStart, tokenEnd),
-				getCharacterX(line, tokenStart),
-				baseline,
-				token.kind,
-			);
+			paintSpan(tokenStart, tokenEnd, token.kind);
 			start = tokenEnd;
 		}
-		if (start < end)
-			paint(
-				sourceLine.text.slice(start, end),
-				getCharacterX(line, start),
-				baseline,
-			);
+		if (start < end) paintSpan(start, end);
 	}
 
 	function commit(offset: number) {

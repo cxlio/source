@@ -6306,6 +6306,40 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			);
 		});
 
+		it.should('paint intact emoji at measured tab stops with token colors', (a: TestApi) => {
+			const tc = createTextCanvas(a, 600);
+			const ctx = tc.canvas.getContext('2d');
+			a.assert(ctx);
+			tc.setTokenColors({ string: '#123456' });
+			const paints: { text: string; x: number; color: string }[] = [];
+			const fillText = ctx.fillText;
+			ctx.fillText = function (text, x) {
+				paints.push({ text, x, color: String(this.fillStyle) });
+			};
+			try {
+				for (const indent of ['    ', '\t']) {
+					const prefix = indent + '"status":' + indent;
+					const value = '"🟢 Approve, 🟡 Continue or 🔴 Human"';
+					const line = prefix + value;
+					paints.length = 0;
+					tc.begin(0);
+					tc.renderLine(0, line, [
+						{ start: prefix.length, end: line.length, kind: 'string' },
+					]);
+					tc.commit(0);
+					const caret = tc.getCaret({ line: 0, ch: prefix.length });
+					a.assert(caret);
+					a.ok(paints.every(p => !/[\uD800-\uDFFF]/u.test(p.text)), 'no lone surrogates');
+					const run = paints.find(p => p.text === value);
+					a.assert(run, 'emoji string painted intact');
+					a.equal(run.x, caret.x);
+					a.equal(run.color, '#123456');
+				}
+			} finally {
+				ctx.fillText = fillText;
+			}
+		});
+
 		it.should('commit paints a complete line to the canvas', (a: TestApi) => {
 			const tc = createTextCanvas(a);
 			const ctx = tc.canvas.getContext('2d');
