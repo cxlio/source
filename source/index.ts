@@ -253,12 +253,13 @@ function* searchMatches(
 	if (caseSensitive === true) flags = flags.replace(/i/g, '');
 	else if (caseSensitive === false && !flags.includes('i')) flags += 'i';
 	const expression = new RegExp(query.source, `${flags}g`);
+	const fullUnicode = expression.unicode || expression.unicodeSets;
 	let match = expression.exec(value);
 	while (match) {
 		yield { start: match.index, end: match.index + match[0].length };
 		if (!match[0]) {
 			const codePoint = value.codePointAt(expression.lastIndex);
-			expression.lastIndex += expression.unicode && (codePoint ?? 0) > 0xffff
+			expression.lastIndex += fullUnicode && (codePoint ?? 0) > 0xffff
 				? 2
 				: 1;
 		}

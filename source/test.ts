@@ -3258,6 +3258,38 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			]);
 		});
 
+		it.testElement('advances zero-width Unicode Sets searches past emoji', async a => {
+			const { source } = await createSourceEditor(a, '😀x');
+			const query = /(?=.)/v;
+			const exec = RegExp.prototype.exec;
+			const positions: number[] = [];
+			let calls = 0;
+			a.mock(RegExp.prototype, 'exec', function (this: RegExp, value: string) {
+				if (value !== '😀x' && value !== '😀Yx') return exec.call(this, value);
+				if ((this.source === query.source || this.source === '$') && ++calls > 24)
+					throw new Error('Zero-width search did not terminate');
+				const match = exec.call(this, value);
+				if (this.source === query.source && this.unicodeSets && match)
+					positions.push(match.index);
+				return match;
+			});
+
+			const ranges = (...offsets: number[]) =>
+				offsets.map(start => ({ start, end: start }));
+			a.equalValues(source.search.findAll(query), ranges(0, 2));
+			a.equalValues(source.search.findAll(/(?=.)/u), ranges(0, 2));
+			a.equalValues(source.search.findAll(/(?=.)/), ranges(0, 1, 2));
+			a.equalValues(source.search.findAll(/$/v), ranges(3));
+
+			source.search.highlight(query);
+			positions.length = 0;
+			source.selection.set(2);
+			source.input.insert('Y');
+			await sleep(25);
+			a.equal(source.getText(), '😀Yx');
+			a.equalValues(positions, [0, 2, 3]);
+		});
+
 		it.testElement('navigates search matches without selecting text', async a => {
 			const { source } = await createSourceEditor(a, 'one two ONE');
 			const options = { select: false, caseSensitive: false };
