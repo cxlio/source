@@ -1004,6 +1004,50 @@ export default spec('@cxl/ui.source', a => {
 			subscription.unsubscribe();
 		});
 
+		it.testElement('moves and selects whole emoji before deletion', async (a: TestApi) => {
+			const { source, target } = await createSourceEditor(a, 'A😀B');
+			const press = (key: string, shiftKey = false) =>
+				target.dispatchEvent(new KeyboardEvent('keydown', { key, shiftKey, cancelable: true }));
+			for (const [key, start, end, remove] of [
+				['ArrowRight', 1, 3, 'Backspace'],
+				['ArrowLeft', 3, 1, 'Delete'],
+			] as const) {
+				source.selection.set(start);
+				press(key);
+				a.equal(source.cursor.index, end);
+				press(remove);
+				a.equal(source.getText(), 'AB');
+				source.history.undo();
+				a.equal(source.getText(), 'A😀B');
+				source.selection.set(start);
+				press(key, true);
+				a.equalValues(source.selection.range(), { start: 1, end: 3 });
+			}
+		});
+
+		it.should('step over whole emoji before edits and across adjacent pairs', a => {
+			const source = a.element(Source);
+			source.setText('A😀B');
+			for (const [step, start, end, remove] of [
+				['next', 1, 3, 'backspace'],
+				['previous', 3, 1, 'del'],
+			] as const) {
+				source.selection.set(start);
+				source.cursor[step]();
+				a.equal(source.cursor.index, end);
+				source.input[remove]();
+				a.equal(source.getText(), 'AB');
+				source.history.undo();
+				a.equal(source.getText(), 'A😀B');
+			}
+			source.setText('A😀😀B');
+			source.selection.set(1);
+			source.cursor.next(2);
+			a.equal(source.cursor.index, 5);
+			source.cursor.previous(2);
+			a.equal(source.cursor.index, 1);
+		});
+
 		it.should('deletes code points, CRLF and selections with atomic history', a => {
 			const source = a.element(Source);
 			for (const value of ['', 'a', '😀', '\r\n', '日']) {

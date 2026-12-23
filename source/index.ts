@@ -1336,12 +1336,9 @@ canvas {
 	protected moveHorizontal(direction: -1 | 1, count = 1) {
 		let index = this.selectionHead;
 		for (let i = 0; i < count; i++) {
-			let next = index + direction;
-			if (direction === 1 && this.buffer.charAt(index) === '\r' && this.buffer.charAt(index + 1) === '\n') next++;
-			else if (direction === -1 && this.buffer.charAt(index - 2) === '\r' && this.buffer.charAt(index - 1) === '\n') next--;
-			const hidden = this.folding.hiddenAt(this.clampSelection(next));
-			if (hidden) next = direction === 1 ? hidden.to : hidden.from;
-			index = this.clampSelection(next);
+			index = this.stepIndex(index, direction);
+			const hidden = this.folding.hiddenAt(index);
+			if (hidden) index = direction === 1 ? hidden.to : hidden.from;
 		}
 		this.goTo(index);
 	}
@@ -2287,20 +2284,20 @@ canvas {
 		if (this.input.enabled) this.applySelectionEdit(value, undefined, undefined, false, range);
 	}
 
+	private stepIndex(index: number, direction: -1 | 1) {
+		const start = direction < 0 ? index - 2 : index;
+		const text = this.buffer.getText(start, start + 2);
+		const pair = text === '\r\n' || (text.codePointAt(0) ?? 0) > 0xffff;
+		return this.clampSelection(index + direction * (pair ? 2 : 1));
+	}
+
 	private deleteInput(direction: -1 | 1) {
 		this.applyInput(() => '', selection => {
 			const range = selectionRange(selection);
 			if (range.start !== range.end) return range;
 			const index = range.start;
-			const start = direction < 0 ? Math.max(0, index - 2) : index;
-			const end = direction < 0 ? index : Math.min(this.buffer.length, index + 2);
-			const text = this.buffer.getText(start, end);
-			const pair = text === '\r\n' || (text.length === 2 &&
-				text.charCodeAt(0) >= 0xd800 && text.charCodeAt(0) <= 0xdbff &&
-				text.charCodeAt(1) >= 0xdc00 && text.charCodeAt(1) <= 0xdfff);
-			return direction < 0
-				? { start: Math.max(0, index - (pair ? 2 : 1)), end: index }
-				: { start: index, end: Math.min(this.buffer.length, index + (pair ? 2 : 1)) };
+			const next = this.stepIndex(index, direction);
+			return direction < 0 ? { start: next, end: index } : { start: index, end: next };
 		});
 	}
 
