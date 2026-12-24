@@ -4709,6 +4709,47 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			}
 		});
 
+		for (const [key, value, anchor, head] of [
+			['PageDown', 'abc\nA😀B', 2, 5],
+			['PageUp', 'A😀B\nabc', 7, 1],
+		] as const)
+			it.testElement(`one-row paging keeps emoji intact with ${key}`, async a => {
+				const { source, target } = await createSourceEditor(a, value);
+				source.style.height = '16px';
+				source.selection.set(anchor);
+				target.dispatchEvent(new KeyboardEvent('keydown', { key, shiftKey: true, cancelable: true }));
+				a.equalValues(source.selection.selections(), [{ anchor, head }]);
+				source.selection.set(anchor);
+				await editorAction(a, target, 'press', key);
+				a.equal(source.cursor.index, head);
+				await editorAction(a, target, 'type', 'x');
+				a.equal(source.getText(), value.replace('😀', 'x😀'));
+				source.history.undo();
+				a.equal(source.getText(), value);
+			});
+
+		it.testElement('one-row paging preserves ASCII columns', async a => {
+			const { source } = await createSourceEditor(a, 'abc\ndef');
+			source.style.height = '16px';
+			source.cursor.go(2);
+			source.cursorY.nextPage();
+			a.equal(source.cursor.index, 6);
+			source.cursorY.previousPage();
+			a.equal(source.cursor.index, 2);
+		});
+
+		it.testElement('one-row paging skips closed folds', async a => {
+			const source = await createFoldEditor(a, '{\nhidden\n}\nabc');
+			source.style.height = '16px';
+			source.fold.close(0);
+			source.cursor.go(0);
+			source.cursorY.nextPage();
+			a.equal(source.cursor.index, 11);
+			source.cursorY.previousPage();
+			a.equal(source.cursor.index, 0);
+			a.equal(source.fold.range(0)?.closed, true);
+		});
+
 		it.testElement('scroll the caret into view during page navigation', async a => {
 			const { source, target } = await createSourceEditor(
 				a,

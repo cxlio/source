@@ -1381,7 +1381,8 @@ canvas {
 		const lineHeight = this.text.measureElement.offsetHeight || 16;
 		const lines = Math.max(1, Math.floor(this.clientHeight / lineHeight));
 		const next = this.folding.indexAt(this.folding.lineAt(this.folding.rowAt(position.line) + direction * lines), this.folding.columnAt(this.selectionHead));
-		this.goTo(next, true);
+		const insidePair = next > 0 && (this.buffer.getText(next - 1, next + 1).codePointAt(0) ?? 0) > 0xffff;
+		this.goTo(insidePair ? next - 1 : next, true);
 	}
 
 	protected tokenAt(index: number): SourceTokenInfo<string> {
