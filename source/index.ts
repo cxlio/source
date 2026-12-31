@@ -2042,7 +2042,7 @@ canvas {
 		const { decorationRenderer, gutterHost, host, refresh, text } = this;
 		this.rowHeights.clear();
 		const renderedHeights = new Map<number, number>();
-		const layoutRefresh = new Subject<{ dataLength: number; resetFrom?: number }>();
+		const layoutRefresh = new Subject<{ dataLength: number }>();
 		let inset = parseInt(host.style.getPropertyValue('--source-gutter-width'), 10) || 0;
 		let nextInset = inset;
 		let scrollTop = this.scrollTop;
@@ -2180,10 +2180,11 @@ canvas {
 				scrollElement: this,
 				scrollContainer: this.shadowRoot ?? undefined,
 				estimateSize: EstimatedRowHeight,
-				refresh: merge(refresh.tap(() => { gutterRange = undefined; }), layoutRefresh).tap(({ dataLength, resetFrom = dataLength }) => {
+				refresh: merge(refresh.tap(({ dataLength, resetFrom = dataLength }) => {
+					gutterRange = undefined;
 					for (const row of this.rowHeights.keys())
 						if (row >= resetFrom || row >= dataLength) this.rowHeights.delete(row);
-				}),
+				}), layoutRefresh),
 				render,
 				dataLength: this.folding.visibleCount,
 				translate: false,
@@ -2205,9 +2206,7 @@ canvas {
 				}
 				renderedHeights.clear();
 				renderGutters(event.offset, viewportHeight);
-				if (nextInset !== inset)
-					layoutRefresh.next({ dataLength: event.dataLength, resetFrom: 0 });
-				else if (underfilled) layoutRefresh.next({ dataLength: event.dataLength });
+				if (nextInset !== inset || underfilled) layoutRefresh.next({ dataLength: event.dataLength });
 				this.offsetY = event.offset;
 				text.commit(event.offset);
 				decorationRenderer.render();

@@ -5955,6 +5955,64 @@ if (${JSON.stringify(name)} === 'incremental-highlighting') {
 			a.equal(clicked, true, 'the original marker remains interactive');
 		});
 
+		for (const kind of ['fold', 'marker']) {
+			it.testElement(`keeps scrolling through ${kind} gutter width changes`, async (a: TestApi) => {
+				const source = a.element(Source);
+				source.style.cssText = 'display:block;width:640px;height:300px;font:16px/20px monospace';
+				const markers = gutterMarkers();
+				const folds = kind === 'fold';
+				if (folds) {
+					await loadSourceHighlighter('markdown');
+					source.mode = 'markdown';
+				}
+				source.gutters = [lineNumbers(), folds ? foldGutter(source.fold) : markers];
+				source.setText(Array.from({ length: 500 }, (_, i) =>
+					folds ? (i % 70 ? 'line' : '# Heading') : (i % 4 ? 'line' : 'x'.repeat(55)),
+				).join('\n'));
+				if (!folds) {
+					const marker = document.createElement('div');
+					source.style.width = '59.5ch';
+					markers.setGutterMarker(50, 'test-marker', marker);
+				}
+				await sleep(150);
+				const root = source.shadowRoot;
+				const gutters = root?.querySelector<HTMLElement>('[part="gutters"]');
+				a.assert(root && gutters);
+				const top = source.getBoundingClientRect().top;
+				const sample = () => {
+					const lines = [...root.querySelectorAll('[part~="line-number"]')];
+					const first = lines.find(line => line.getBoundingClientRect().bottom > top);
+					a.assert(first);
+					const rect = first.getBoundingClientRect();
+					return {
+						position: Number(first.textContent) - 1 + (top - rect.top) / rect.height,
+						width: gutters.offsetWidth,
+						wrapped: lines.some(line => line.getBoundingClientRect().height > 20),
+					};
+				};
+				let previous = sample();
+				for (const direction of [1, -1]) {
+					let grows = 0, shrinks = 0, wrapped = false;
+					for (let frame = 0; frame < (folds ? 108 : 55); frame++) {
+						source.scrollTop += direction * 30;
+						await new Promise(requestAnimationFrame);
+						const current = sample();
+						if (current.width > previous.width) grows++;
+						if (current.width < previous.width) shrinks++;
+						wrapped ||= current.wrapped;
+						const distance = direction * (current.position - previous.position);
+						a.ok(distance >= 0 && distance <= 3, `step ${direction}: ${previous.position} to ${current.position}`);
+						previous = current;
+					}
+					a.ok(grows >= (folds ? 2 : 1) && shrinks >= (folds ? 2 : 1), 'crosses populated and empty gutters');
+					if (!folds) a.ok(wrapped && !previous.wrapped, 'wraps and releases text width');
+					a.ok(direction > 0 ? previous.position > (folds ? 140 : 50) : previous.position < 10, 'makes progress');
+					await sleep(75);
+					a.equalValues(sample(), previous, 'settles without drift');
+				}
+			});
+		}
+
 		it.testElement('settles gutter width and text geometry at a wrapped viewport boundary', async (a: TestApi) => {
 			const source = a.element(Source);
 			source.style.cssText = 'display:block;width:43.5ch;height:119px;font:12px/20px monospace';
